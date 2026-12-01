@@ -87,20 +87,49 @@ export function hslToHex(h: number, s: number, l: number): string {
   }).join('')}`;
 }
 
-/** Keep accents readable on dark surfaces without repeatedly brightening saved colors. */
-export function brightenAccentColor(color: string): string {
+/** Validate saved colors and soften highly saturated shades into the accent palette. */
+export function normalizeAccentColor(color: string): string {
   if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) return DEFAULT_ACCENT_COLOR;
-  const [hue, saturation, lightness] = hexToHsl(color);
-  const [defaultHue] = hexToHsl(DEFAULT_ACCENT_COLOR);
-  return hslToHex(
-    saturation === 0 ? defaultHue : hue,
-    Math.max(60, saturation),
-    lightness === 100 ? 66 : Math.max(66, lightness),
-  );
+  const normalized = (color.length === 4 ? '#' + color.slice(1).split('').map(channel => channel + channel).join('') : color).toLowerCase();
+  const [hue, saturation, lightness] = hexToHsl(normalized);
+  return saturation > 85 ? hslToHex(hue, 65, Math.max(64, lightness)) : normalized;
 }
 
-/** Pick a hue in the brighter accent range, recovering from gray/black/white. */
-export function accentColorAtHue(hue: number, currentColor: string): string {
-  const [, saturation, lightness] = hexToHsl(brightenAccentColor(currentColor));
-  return hslToHex(hue, saturation, lightness);
+/** Keep the hue slider in a softer palette instead of producing neon primary colors. */
+export function accentColorAtHue(hue: number): string {
+  return hslToHex(hue, 65, 64);
+}
+
+export const ACCENT_HUE_GRADIENT = `linear-gradient(to right, ${[0, 60, 120, 180, 240, 300, 360].map(accentColorAtHue).join(', ')})`;
+
+function relativeLuminance(color: string): number {
+  const hex = normalizeAccentColor(color);
+  const [red = 0, green = 0, blue = 0] = [1, 3, 5].map(index => {
+    const channel = parseInt(hex.slice(index, index + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return red * 0.2126 + green * 0.7152 + blue * 0.0722;
+}
+
+/** Use a lighter tone only for small text on dark surfaces; preserve the actual accent. */
+export function accentTextColor(color: string): string {
+  const normalized = normalizeAccentColor(color);
+  const background = relativeLuminance('#222222');
+  const readable = (candidate: string) => (relativeLuminance(candidate) + 0.05) / (background + 0.05) >= 4.5;
+  if (readable(normalized)) return normalized;
+  const [hue, saturation, lightness] = hexToHsl(normalized);
+  for (let light = lightness; light < 100; light++) {
+    const candidate = hslToHex(hue, saturation, light);
+    if (readable(candidate)) return candidate;
+  }
+  return '#ffffff';
+}
+
+/** Choose readable text and icons for an accent-filled control. */
+export function accentForeground(color: string): '#080808' | '#ffffff' {
+  const luminance = relativeLuminance(color);
+  const darkLuminance = relativeLuminance('#080808');
+  const darkContrast = (luminance + 0.05) / (darkLuminance + 0.05);
+  const whiteContrast = 1.05 / (luminance + 0.05);
+  return darkContrast >= whiteContrast ? '#080808' : '#ffffff';
 }

@@ -31,7 +31,7 @@ interface FeedEntryProps {
 
 export const FeedEntry = React.memo(forwardRef<HTMLDivElement, FeedEntryProps>(
   ({ entry, onCopy, isExpanded: controlledIsExpanded, onExpandToggle }, ref) => {
-    const { primary } = useTheme();
+    const { primaryText: primary } = useTheme();
     const [internalIsExpanded, setInternalIsExpanded] = useState(false);
     const expandContentRef = useRef<HTMLDivElement>(null);
     const isExpanded = controlledIsExpanded !== undefined ? controlledIsExpanded : internalIsExpanded;

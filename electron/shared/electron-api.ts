@@ -6,6 +6,13 @@ export interface AppUpdateStatus {
 import type { MemoEntry } from './memo-entry';
 import type { RecordingHotkeyCapture } from './recordingHotkey';
 
+export interface DictationQuickSettings {
+  handsFreeMode: boolean;
+  sendImmediately: boolean;
+  sayEnterToPressEnter: boolean;
+  experimentalEmailFormatting: boolean;
+}
+
 export interface EmailReplyContext {
   source: 'accessibility';
   subject?: string;
@@ -18,6 +25,8 @@ export interface AppContext {
   appName: string;
   windowTitle: string;
   websiteDomain?: string;
+  /** Full active browser location, captured for a voice assistant request. */
+  documentUrl?: string;
   emailReply?: EmailReplyContext;
   bundleId?: string;
 }
@@ -118,6 +127,14 @@ export interface MicrophoneInputState {
 }
 
 export interface ElectronAPI {
+  appShortcut: {
+    getStatus(): Promise<import('./appShortcut').AppShortcutState>;
+    select(applicationPath: string | null): Promise<import('./appShortcut').AppShortcutState>;
+  };
+  voiceAssistant: {
+    getStatus(): Promise<import('./voiceAssistant').VoiceAssistantStatus>;
+    select(id: string | null): Promise<import('./voiceAssistant').VoiceAssistantStatus>;
+  };
   platform: string;
   onTranscription(callback: (data: TranscriptionData) => void): void;
   onDictationLatency(callback: (data: DictationLatency) => void): () => void;
@@ -166,6 +183,7 @@ export interface ElectronAPI {
       asrModel: AsrModelId;
       hotkey: string;
       lockHotkey: string;
+      glassHotkey: string;
       sayEnterToPressEnter: boolean;
       sendImmediately: boolean;
       handsFreeMode: boolean;
@@ -183,7 +201,9 @@ export interface ElectronAPI {
     setSayEnterToPressEnter(enabled: boolean): Promise<boolean>;
     setSendImmediately(enabled: boolean): Promise<boolean>;
     setHandsFreeMode(enabled: boolean): Promise<boolean>;
+    onDictationSettingsChanged(callback: (settings: DictationQuickSettings) => void): () => void;
     setRecordingHotkey(hotkey: string): Promise<string>;
+    setGlassHotkey(hotkey: string): Promise<string>;
     setRecordingLockHotkey(hotkey: string): Promise<string>;
     beginHotkeyCapture(): Promise<void>;
     endHotkeyCapture(): Promise<void>;

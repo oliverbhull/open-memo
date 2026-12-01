@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { ThemeProvider } from './context/ThemeContext';
 import { GlassContainer } from './components/GlassContainer';
 import { Feed } from './components/Feed';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -11,53 +11,13 @@ import { Settings } from './components/Settings';
 import type { AppUpdateStatus, MemoSttError, TranscriptionData } from '../../shared/electron-api';
 import './styles/glass.css';
 
-// Settings Icon Component
-const SettingsIcon: React.FC<{ onOpen: () => void; buttonRef: React.Ref<HTMLButtonElement> }> = ({ onOpen, buttonRef }) => {
-  const { primary } = useTheme();
-
-  return (
-      <button
-        ref={buttonRef}
-        onClick={onOpen}
-        title="Settings"
-        aria-label="Open settings"
-        className="settings-icon"
-        style={{ color: primary }}
-      >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </svg>
-      </button>
-  );
-};
-
 function App() {
   const { entries, loading, error: storageError, addEntry, loadMore } = useEntries();
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus>({ state: 'idle' });
-  const settingsButtonRef = useRef<HTMLButtonElement>(null);
-  const settingsWasOpenRef = useRef(false);
-
-  useEffect(() => {
-    if (settingsWasOpenRef.current && !showSettings) settingsButtonRef.current?.focus();
-    settingsWasOpenRef.current = showSettings;
-  }, [showSettings]);
-  
   // Track if listeners are registered to prevent duplicates (especially in StrictMode)
   const listenersRegisteredRef = useRef(false);
 
@@ -83,8 +43,6 @@ function App() {
       unsubscribe();
     };
   }, []);
-
-  useEffect(() => window.electronAPI.onOpenSettings(() => setShowSettings(true)), []);
 
   // Notify the main process when audio input devices change (e.g. headphones plugged in/out)
   // so memo-stt can restart and open a stream to the new default input device.
@@ -235,6 +193,27 @@ function App() {
   const updateLabel = appUpdate.state === 'downloaded'
     ? `Restart to update Memo to ${appUpdate.version}`
     : `Retry updating Memo to ${appUpdate.version}`;
+  const updateNotification = appUpdate.state === 'downloading' ? (
+    <div className="settings-update" role="status" aria-label="Preparing Memo update" title="Preparing Memo update in the background…">
+      <span className="app-update-spinner" aria-hidden="true" />
+      <span className="settings-update__copy"><span className="settings-update__title">Preparing update</span>
+        <span className="settings-update__detail">Downloading…</span></span>
+    </div>
+  ) : appUpdate.state !== 'idle' ? (
+    <button type="button" className="settings-update" title={updateLabel} aria-label={updateLabel}
+      onClick={() => {
+        void window.electronAPI.appUpdate.open().catch(error => {
+          logger.error('[App] Failed to open update:', error);
+          setToast({ message: 'Could not open the update. Please try again.', severity: 'error', duration: 6000 });
+        });
+      }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {appUpdate.state === 'downloaded' ? <path d="m5 12 4 4L19 6" /> : <><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M5 16v5h14v-5" /></>}
+      </svg>
+      <span className="settings-update__copy"><span className="settings-update__title">Update available</span>
+        <span className="settings-update__detail">{appUpdate.state === 'downloaded' ? 'Restart to install' : 'Retry update'}</span></span>
+    </button>
+  ) : null;
 
   // Combine storage errors with other errors
   const displayError = error || (storageError ? storageError.message : null);
@@ -254,73 +233,46 @@ function App() {
     <ThemeProvider>
       <ErrorBoundary>
         <GlassContainer>
-          <div className="title-bar app-title-bar" style={{ paddingLeft: window.electronAPI.platform === 'win32' ? '12px' : '78px' }}
-            onKeyDown={event => { if (showSettings && event.key === 'Escape') setShowSettings(false); }}>
-            <div className="title-bar-right">
-              {appUpdate.state === 'downloading' ? (
-                <span className="app-update-indicator" role="status" aria-label="Preparing Memo update" title="Preparing Memo update in the background…">
-                  <span className="app-update-spinner" aria-hidden="true" />
-                </span>
-              ) : appUpdate.state !== 'idle' && (
-                <button type="button" className="settings-icon app-update-icon" title={updateLabel} aria-label={updateLabel}
-                  onClick={() => { void window.electronAPI.appUpdate.open().catch(error => {
-                    logger.error('[App] Failed to open update:', error);
-                    setToast({ message: 'Could not open the update. Please try again.', severity: 'error', duration: 6000 });
-                  }); }}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    {appUpdate.state === 'downloaded' ? <path d="m5 12 4 4L19 6" /> : <><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M5 16v5h14v-5" /></>}
-                  </svg>
-                </button>
+          <div className="title-bar app-title-bar" style={{ paddingLeft: window.electronAPI.platform === 'win32' ? '12px' : '78px' }} />
+          <Settings sidebarFooter={updateNotification}>
+            <div className="app-feed-view">
+              {displayError && (
+                <div className="error-message">
+                  {displayError}
+                  <button
+                    onClick={() => window.electronAPI?.restart()}
+                    style={{
+                      marginLeft: '12px',
+                      padding: '4px 8px',
+                      background: 'rgba(255, 255, 255, 0.1)',
+                      border: '1px solid rgba(255, 255, 255, 0.2)',
+                      borderRadius: '4px',
+                      color: '#fff',
+                      cursor: 'pointer',
+                      fontSize: '11px',
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
               )}
-              {showSettings ? <button type="button" className="app-back-button" aria-label="Back to feed"
-                onClick={() => setShowSettings(false)}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m14 6-6 6 6 6" />
-                </svg>
-                <span>Back</span>
-              </button> : <SettingsIcon buttonRef={settingsButtonRef} onOpen={() => setShowSettings(true)} />}
-            </div>
-          </div>
-          {showSettings && <Settings onClose={() => setShowSettings(false)} />}
-          
-          <div className="app-feed-view" hidden={showSettings}>
-          {displayError && (
-            <div className="error-message">
-              {displayError}
-              <button
-                onClick={() => window.electronAPI?.restart()}
-                style={{
-                  marginLeft: '12px',
-                  padding: '4px 8px',
-                  background: 'rgba(255, 255, 255, 0.1)',
-                  border: '1px solid rgba(255, 255, 255, 0.2)',
-                  borderRadius: '4px',
-                  color: '#fff',
-                  cursor: 'pointer',
-                  fontSize: '11px',
-                }}
-              >
-                Retry
-              </button>
-            </div>
-          )}
 
-          {loading ? (
-            <div className="feed-container">
-              <div className="empty-state">
-                <div className="empty-state-text">Loading entries...</div>
-              </div>
+              {loading ? (
+                <div className="feed-container">
+                  <div className="empty-state">
+                    <div className="empty-state-text">Loading entries...</div>
+                  </div>
+                </div>
+              ) : (
+                <Feed
+                  entries={entries}
+                  onCopy={handleCopy}
+                  onLoadMore={handleLoadMore}
+                  loading={loadingMore}
+                />
+              )}
             </div>
-          ) : (
-            <Feed
-              entries={entries}
-              onCopy={handleCopy}
-              onLoadMore={handleLoadMore}
-              loading={loadingMore}
-            />
-          )}
-          </div>
-
+          </Settings>
         </GlassContainer>
         
         <ToastNotification toast={toast} onClose={() => setToast(null)} />

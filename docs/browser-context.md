@@ -2,6 +2,10 @@
 
 Memo captures context at dictation delivery, immediately before paste, rather than at recording start. Existing saved entries are not backfilled.
 
+Glass voice is the exception: it bypasses paste, so it captures the foreground
+application at shortcut activation and sends the full browser location with the
+first message. See [voice assistant connections](voice-assistants.md).
+
 ## Website identity
 
 `checkedPaste.ts` asks macOS System Events for the frontmost process, focused window title and `AXDocument` URL. Safari often supplies no `AXDocument`; Memo then reads the Smart Search field inside that same window's toolbar. Chrome supplies `AXDocument` on its ordinary browser windows. Only the hostname is retained for ordinary websites.

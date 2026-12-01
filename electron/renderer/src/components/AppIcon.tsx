@@ -31,7 +31,7 @@ export const AppIcon = memo(function AppIcon({
   className,
   style,
 }: AppIconProps) {
-  const { primary } = useTheme();
+  const { primaryText: primary } = useTheme();
   const [iconUrl, setIconUrl] = useState<string | null>(null);
   const initials = appName
     .split(/\s+/)

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { configureWindowsSpeech, windowsDictationPath } from './windowsRuntime';
 import { configureConomo } from './conomoRuntime';
 import { asrVocabulary } from './asrVocabulary';
@@ -46,6 +47,7 @@ export class MemoSttService extends EventEmitter {
   private buffer: string = '';
   private hotkey: string = 'function';
   private lockHotkey: string = 'function+controlleft';
+  private glassHotkey: string = 'double-function';
   private restartAttempts: number = 0;
   private restartTimeout: NodeJS.Timeout | null = null;
   private readonly closedChildren = new WeakSet<ChildProcess>();
@@ -81,6 +83,8 @@ export class MemoSttService extends EventEmitter {
 
   setLockHotkey(hotkey: string): void { this.lockHotkey = hotkey; }
 
+  setGlassHotkey(hotkey: string): void { this.glassHotkey = hotkey; }
+
   private async hotkeyCommand(command: string, acknowledgement: string): Promise<void> {
     if (this.status !== 'running') throw new Error('The recorder is not ready. Restart Memo and try again.');
     await new Promise<void>((resolve, reject) => {
@@ -103,12 +107,13 @@ export class MemoSttService extends EventEmitter {
     await this.hotkeyCommand(`HOTKEY_CAPTURE:${enabled ? 1 : 0}`, `HOTKEY_CAPTURE_READY:${enabled ? 1 : 0}`);
   }
 
-  async updateHotkeys(recording: string, lock: string): Promise<void> {
+  async updateHotkeys(recording: string, lock: string, glass = this.glassHotkey): Promise<void> {
     if (this.status === 'running') {
-      await this.hotkeyCommand(`HOTKEY_SET:${JSON.stringify({ recording, lock })}`, 'HOTKEY_CONFIGURED');
+      await this.hotkeyCommand(`HOTKEY_SET:${JSON.stringify({ recording, lock, glass })}`, 'HOTKEY_CONFIGURED');
     }
     this.hotkey = recording;
     this.lockHotkey = lock;
+    this.glassHotkey = glass;
   }
 
   getReadiness(): DictationReadiness {
@@ -227,7 +232,15 @@ export class MemoSttService extends EventEmitter {
     }
   }
 
+  private captureGuard?: () => Promise<void>;
+  setCaptureGuard(guard: () => Promise<void>): void { this.captureGuard = guard; }
+  async pauseForGlass(paused: boolean): Promise<void> {
+    if (this.status !== 'running') { if (paused) throw new Error('The recorder stopped.'); return; }
+    const requestId = randomUUID();
+    await this.hotkeyCommand(`MIC_GLASS:${JSON.stringify({ requestId, paused })}`, `MIC_GLASS:${JSON.stringify({ requestId, paused })}`);
+  }
   async start(): Promise<void> {
+    await this.captureGuard?.();
     if (this.suspended) return;
     let windowsConomoRoot: string | null = null;
     if (process.platform === 'win32' && app.isPackaged) {
@@ -345,6 +358,9 @@ export class MemoSttService extends EventEmitter {
         ...process.env,
         MEMO_EMIT_AUDIO: settings.saveAudio ? '1' : '0',
         MEMO_HANDS_FREE: handsFreeMode ? '1' : '0',
+        MEMO_GLASS_HOTKEY: this.glassHotkey,
+        MEMO_GLASS_VOICE: store.get('shortcutAppPath') || store.get('glassVoiceEnabled') === true ? '1' : '0',
+        MEMO_SHORTCUT_ACTION: store.get('shortcutAppPath') ? 'open-app' : 'voice',
       };
       if (process.platform === 'win32') {
         const conomoRoot = app.isPackaged ? windowsConomoRoot : resolveModelPackPath('conomo');
@@ -626,7 +642,17 @@ export class MemoSttService extends EventEmitter {
   }
 
   private async processLine(line: string): Promise<void> {
-    if (line === 'HOTKEY_CONFIGURED' || line.startsWith('HOTKEY_CAPTURE_READY:')) {
+    if (line === 'APP_SHORTCUT') { this.emit('appShortcut'); return; }
+    if (line.startsWith('MIC_GLASS:')) {
+      const value = JSON.parse(line.slice('MIC_GLASS:'.length));
+      this.emit('hotkeyAcknowledgement', `MIC_GLASS:${JSON.stringify({ requestId: value.requestId, paused: value.paused })}`);
+      return;
+    }
+    if (line.startsWith('GLASS_EMPTY:')) { logger.warn('[Glass voice] No words recognized; cancelling prepared session'); this.emit('glassEmpty', line.slice('GLASS_EMPTY:'.length)); return; }
+    if (line.startsWith('HOTKEY_STATE:')) { logger.info('[Shortcut] ' + line.slice('HOTKEY_STATE:'.length)); return; }
+    if (line.startsWith('GLASS_CAPTURE:')) { logger.info('[Glass voice] Double-Fn/custom shortcut recognized'); this.emit('glassCapture', line.slice('GLASS_CAPTURE:'.length)); return; }
+    if (line === 'GLASS_INTERRUPT' || line === 'GLASS_CANCELLED') { this.emit('glassCancel'); return; }
+    if (line === 'HOTKEY_CONFIGURED'  || line.startsWith('HOTKEY_CAPTURE_READY:')) {
       this.emit('hotkeyAcknowledgement', line);
       return;
     }
@@ -799,6 +825,8 @@ export class MemoSttService extends EventEmitter {
       const text = normalizeTranscriptionText(resolveTranscriptionText(transcription));
       if (!text) {
         logger.warn('Received empty or punctuation-only transcription text, skipping');
+        const glassCaptureId = transcription.context?.glassCaptureId;
+        if (typeof glassCaptureId === 'string' && glassCaptureId) this.emit('glassEmpty', glassCaptureId);
         this.pendingAudioData = null;
         this.emit('processingCompleted');
         return;

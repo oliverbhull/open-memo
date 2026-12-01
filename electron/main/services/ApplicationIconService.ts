@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AppContext } from '../../shared/electron-api';
+import { browserDocumentUrl } from '../../shared/glassVoiceContext';
 import { normalizeWebsiteDomain, BROWSER_BUNDLE_IDS } from '../../shared/websiteContext';
 import { logger } from '../utils/logger';
 
@@ -111,6 +112,7 @@ export class ApplicationIconService {
     // Decoration must not block delivery or history on an AppleScript lookup.
     // Resolve an icon lazily when the renderer requests one.
     const bundleId = bounded(context.bundleId, 300);
+    const documentUrl = browserDocumentUrl(context.documentUrl, bundleId);
     const appPath = process.platform === 'win32' ? windowsExecutable(context.appPath) : undefined;
     if (appPath) this.identities.set(appName.toLowerCase(), { appPath });
     return {
@@ -119,6 +121,7 @@ export class ApplicationIconService {
       windowTitle: bounded(context.windowTitle, 1_000) || '',
       ...(context.emailReply ? { emailReply: context.emailReply } : {}),
       ...(bundleId ? { bundleId } : {}),
+      ...(documentUrl ? { documentUrl } : {}),
       ...(context.websiteDomain && bundleId && BROWSER_BUNDLE_IDS.has(bundleId) && normalizeWebsiteDomain(context.websiteDomain)
         ? { websiteDomain: normalizeWebsiteDomain(context.websiteDomain) } : {}),
     };
@@ -197,11 +200,14 @@ export class ApplicationIconService {
     }
     const appName = bounded(appNameValue, 200);
     const bundleId = bounded(bundleIdValue, 300);
+    const requestedPath = bounded(appPathValue, 4096);
+    if (appPathValue !== undefined && (!requestedPath || !path.isAbsolute(requestedPath)
+      || !requestedPath.endsWith('.app') || !fs.existsSync(requestedPath))) return null;
     if (!appName && !bundleId) return null;
-    const cacheKey = bundleId || appName!.toLowerCase();
+    const cacheKey = requestedPath ? `mac:${requestedPath}` : bundleId || appName!.toLowerCase();
     if (this.iconDataUrls.has(cacheKey)) return this.iconDataUrls.get(cacheKey) ?? null;
 
-    let identity = this.identities.get(cacheKey);
+    let identity = requestedPath ? { appPath: requestedPath } : this.identities.get(cacheKey);
     if (!identity?.appPath && appName) identity = this.resolveRunningApplication(appName);
     if (!identity?.appPath && appName) identity = { appPath: this.findApplicationByName(appName) };
     if (!identity?.appPath && bundleId) {
