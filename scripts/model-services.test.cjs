@@ -74,7 +74,7 @@ test('upgrade resets Whisper selection and removes its downloads without touchin
   assert.equal(fs.readFileSync(otherModel, 'utf8'), 'keep');
 });
 
-test('verified bundled models replace legacy copies without touching downloaded Cleaned', async t => {
+test('verified bundled models remove retired cleanup downloads and partial packs, retaining rollback fallbacks', async t => {
   const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'memo-bundled-models-'));
   const oldResourcesPath = process.resourcesPath;
   process.resourcesPath = path.join(temporary, 'resources');
@@ -122,6 +122,11 @@ test('verified bundled models replace legacy copies without touching downloaded 
   fs.mkdirSync(legacyConomo, { recursive: true });
   fs.mkdirSync(legacyPnc, { recursive: true });
   fs.mkdirSync(downloadedCleaned, { recursive: true });
+  const partialCleaned = path.join(temporary, 'model-packs', 'cleanup', '.unfinished.staging');
+  fs.mkdirSync(partialCleaned);
+  const unrelated = path.join(temporary, 'model-packs', 'custom', 'keep.bin');
+  fs.mkdirSync(path.dirname(unrelated), { recursive: true });
+  fs.writeFileSync(unrelated, 'user model');
   fs.cpSync(conomo, legacyConomo, { recursive: true });
   fs.rmSync(path.join(legacyConomo, 'runtime'), { recursive: true, force: true });
   fs.mkdirSync(path.join(legacyConomo, 'runtime', 'conomo'), { recursive: true });
@@ -131,6 +136,7 @@ test('verified bundled models replace legacy copies without touching downloaded 
   await assert.rejects(service.verifyBundledModelPacks());
   await service.removeLegacyBundledModelPacks();
   assert.equal(fs.existsSync(legacyConomo), true);
+  assert.equal(fs.existsSync(downloadedCleaned), true);
   const pnc = path.join(process.resourcesPath, 'pnc');
   for (const relative of ['memo-pnc', 'compiled/Model.mlmodelc/weights.bin', 'tokenizer.vocab', 'manifest.json', 'VERSIONS']) {
     const file = path.join(pnc, relative);
@@ -144,8 +150,17 @@ test('verified bundled models replace legacy copies without touching downloaded 
   if (process.platform === 'win32') assert.deepEqual(workerLaunches, [contextualLauncher, contextualLauncher, path.join(pnc, 'memo-pnc')]);
   assert.equal(service.resolveModelPackPath('conomo'), conomo);
   assert.equal(service.resolveModelPackPath('pnc'), pnc);
+  const rollback = path.join(temporary, 'prepared-update-fixture', 'Previous Memo.app');
+  fs.mkdirSync(rollback, { recursive: true });
+  await service.removeLegacyBundledModelPacks();
+  assert.equal(fs.existsSync(legacyConomo), true);
+  assert.equal(fs.existsSync(downloadedCleaned), true);
+  fs.rmSync(path.dirname(rollback), { recursive: true });
+  await service.removeLegacyBundledModelPacks();
   await service.removeLegacyBundledModelPacks();
   assert.equal(fs.existsSync(legacyConomo), false);
   assert.equal(fs.existsSync(legacyPnc), false);
-  assert.equal(fs.existsSync(downloadedCleaned), true);
+  assert.equal(fs.existsSync(downloadedCleaned), false);
+  assert.equal(fs.existsSync(partialCleaned), false);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'user model');
 });

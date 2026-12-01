@@ -662,7 +662,7 @@ app.whenReady().then(async () => {
     // The updater may still be holding the previous app for rollback during
     // the first seconds after relaunch. Remove old pack copies after that.
     const cleanupLegacyPacks = setTimeout(() => {
-      void removeLegacyBundledModelPacks().catch(error =>
+      void appUpdateService.pruneAfterModelVerification().then(() => removeLegacyBundledModelPacks()).catch(error =>
         logger.warn('[Main] Could not remove legacy model copies:', error));
     }, 60_000);
     cleanupLegacyPacks.unref();
