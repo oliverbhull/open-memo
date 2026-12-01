@@ -363,7 +363,7 @@ export function updateMenuState() {
       submenu: [
         quickToggle('Hands free', 'handsFreeMode', !isRecording && !isProcessing && !changingHandsFreeMode),
         quickToggle('Send immediately', 'sendImmediately'),
-        quickToggle('Say “ENTER” to submit', 'sayEnterToPressEnter'),
+        quickToggle('Say “Enter” to submit', 'sayEnterToPressEnter'),
         ...(process.platform === 'win32' ? [] : [quickToggle(
           groqCleanupEnabled ? 'Email formatting (experimental)' : 'Email formatting (requires Groq cleanup)',
           'experimentalEmailFormatting', groqCleanupEnabled,

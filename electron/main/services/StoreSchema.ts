@@ -1,6 +1,9 @@
 import type { AsrModelId, PhraseReplacementRule, ToastData } from '../../shared/electron-api';
 
 export interface StoreSchema {
+  glassVoiceEnabled: boolean;
+  voiceAssistantId: string;
+  shortcutAppPath: string | null;
   memoUid: string | null;
   desktopDeviceId: string | null;
   overlayAccentColor: string | null;
@@ -23,10 +26,14 @@ export interface StoreSchema {
   onboardedUsers: string[];
   hotkey: string | null;
   lockHotkey: string | null;
+  glassHotkey: string | null;
   _migrationCompleted: boolean;
 }
 
 export const storeDefaults: StoreSchema = {
+  glassVoiceEnabled: true,
+  voiceAssistantId: 'glass',
+  shortcutAppPath: null,
   memoUid: null,
   desktopDeviceId: null,
   overlayAccentColor: null,
@@ -49,6 +56,7 @@ export const storeDefaults: StoreSchema = {
   onboardedUsers: [],
   hotkey: null,
   lockHotkey: null,
+  glassHotkey: null,
   _migrationCompleted: false,
 };
 

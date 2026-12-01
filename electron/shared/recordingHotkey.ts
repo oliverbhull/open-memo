@@ -1,4 +1,9 @@
 export const DEFAULT_RECORDING_HOTKEY = 'function';
+export const DEFAULT_GLASS_HOTKEY = 'double-function';
+
+export function normalizeGlassHotkey(raw: unknown): string | null {
+  return raw === DEFAULT_GLASS_HOTKEY ? DEFAULT_GLASS_HOTKEY : normalizeRecordingHotkey(raw);
+}
 
 // Physical key names shared with the native shortcut listener.
 export const RECORDING_KEYS: ReadonlyArray<{ value: string; label: string }> = [

@@ -44,12 +44,13 @@ func firstWebArea(_ root: AXUIElement) -> AXUIElement? {
     return nil
 }
 func electronSnapshot(_ running: NSRunningApplication, _ bundle: String) -> [String: Any] {
-    guard bundle != "com.memo.desktop", isElectron(running) else { return [:] }
+    var result: [String: Any] = ["appName": running.localizedName ?? "", "bundleId": bundle, "windowTitle": "", "documentURL": ""]
     let app = AXUIElementCreateApplication(running.processIdentifier)
     AXUIElementSetMessagingTimeout(app, 0.03)
-    guard let window = element(app, "AXFocusedWindow") else { return [:] }
+    guard let window = element(app, "AXFocusedWindow") else { return result }
     let windowTitle = text(window, "AXTitle")
-    var result: [String: Any] = ["bundleId": bundle, "windowTitle": windowTitle, "documentURL": ""]
+    result["windowTitle"] = windowTitle
+    guard bundle != "com.memo.desktop", isElectron(running) else { return result }
     // Only static titles need the web title; apps that already name the window keep theirs.
     let appName = running.localizedName ?? ""
     guard windowTitle.isEmpty || windowTitle.caseInsensitiveCompare(appName) == .orderedSame else { return result }
@@ -93,7 +94,7 @@ func snapshot() -> [String: Any] {
             }
         }
     }
-    var result: [String: Any] = ["bundleId": bundle, "windowTitle": text(window, "AXTitle"), "documentURL": url]
+    var result: [String: Any] = ["appName": running.localizedName ?? "", "bundleId": bundle, "windowTitle": text(window, "AXTitle"), "documentURL": url]
     guard let parsed = URL(string: url), parsed.host == "mail.google.com",
           let focused = element(app, "AXFocusedUIElement"), text(focused, "AXRole") == "AXTextArea",
           text(focused, "AXDescription") == "Message Body" || text(focused, "AXTitle") == "Message Body" else { return result }

@@ -17,6 +17,7 @@ export function gmailThreadUrl(value: unknown): string | undefined {
 }
 
 export interface ReplySnapshot {
+  appName?: string;
   bundleId: string;
   windowTitle: string;
   documentURL: string;

@@ -81,7 +81,7 @@ test('Options submenu contains the four persisted checkboxes, with email depende
   assert.equal(h.menu().items.filter(item => item.label === 'Options').length, 1);
   assert.equal(h.menu().items.some(item => item.type === 'checkbox'), false);
   assert.equal(h.item('Options').submenu.length, 4);
-  for (const label of ['Hands free', 'Send immediately', 'Say “ENTER” to submit', 'Email formatting']) {
+  for (const label of ['Hands free', 'Send immediately', 'Say “Enter” to submit', 'Email formatting']) {
     assert.equal(h.item(label).type, 'checkbox');
     assert.equal(h.item(label).checked, false);
   }

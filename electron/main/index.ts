@@ -1,3 +1,8 @@
+import { VoiceAssistantService } from './services/VoiceAssistantService';
+import { VoiceAssistantRegistry } from './services/VoiceAssistantRegistry';
+import type { VoiceAssistantStatus } from '../shared/voiceAssistant';
+import { GLASS_VOICE_TARGET, type AppShortcutState } from '../shared/appShortcut';
+import { ApplicationLauncherService } from './services/ApplicationLauncherService';
 import { calculateDictationLatency, saveDictationLatency } from './services/dictationLatency';
 import { app, autoUpdater, BrowserWindow, ipcMain, systemPreferences, shell, Menu, clipboard, nativeTheme } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +16,7 @@ import {
   saveUserSettings,
   store,
 } from './services/SettingsService';
-import { updateOverlayVisibility, sendAudioLevels } from './services/WindowService';
+import { recordingOverlayAnchor, setExternalOverlay, updateOverlayVisibility, sendAudioLevels } from './services/WindowService';
 import { playDictationSound, prepareDictationSounds } from './services/DictationSoundService';
 import path from 'path';
 import os from 'os';
@@ -41,12 +46,12 @@ import {
 import { clampPhraseReplacementRulesFromInput } from './services/phraseReplacement';
 import { captureDictationCleanup, formatRecordedDictation } from './services/dictationFormatting';
 import { gmailThreadUrl } from '../shared/emailContext';
-import { captureBrowserReply } from './services/BrowserContextService';
+import { captureBrowserReply, captureForegroundApplicationContext } from './services/BrowserContextService';
 import { pasteIntoFocusedTarget } from './services/checkedPaste';
 import { createDictationEntry } from '../shared/dictationEntry';
 import { verifyBundledModelPacks, removeLegacyBundledModelPacks } from './services/ModelPackService';
 import { checkInputMonitoringPermission } from './services/InputMonitoringPermissionService';
-import { DEFAULT_RECORDING_HOTKEY, normalizeRecordingHotkey } from '../shared/recordingHotkey';
+import { DEFAULT_GLASS_HOTKEY, DEFAULT_RECORDING_HOTKEY, normalizeGlassHotkey, normalizeRecordingHotkey } from '../shared/recordingHotkey';
 import { removeLegacyWhisperModel } from './services/LegacyWhisperCleanup';
 
 const isExportMode = process.env.MEMO_EXPORT === '1';
@@ -81,6 +86,11 @@ if (!gotSingleInstanceLock) {
 
 let mainWindow: BrowserWindow | null = null;
 let memoSttService: MemoSttService | null = null;
+let voiceAssistantService: VoiceAssistantService | null = null;
+const voiceAssistantRegistry = new VoiceAssistantRegistry();
+const applicationLauncher = new ApplicationLauncherService();
+let changingVoiceAssistant = false;
+let openingShortcutApp = false;
 const appUpdateService = new AppUpdateService(() => mainWindow, async () => {
   isQuitting = true;
   await cleanupMemoStt();
@@ -276,9 +286,36 @@ async function startLiveDictation(): Promise<void> {
   if (memoSttService.getStatus() !== 'running') return;
 }
 
+function createVoiceAssistantService(id = store.get('voiceAssistantId')): VoiceAssistantService {
+  return new VoiceAssistantService(
+    paused => memoSttService?.pauseForGlass(paused) ?? Promise.resolve(),
+    active => setExternalOverlay(active),
+    message => { logger.warn('[Voice assistant] ' + message); mainWindow?.webContents.send('audio:showToast', { message, severity: 'error', duration: 6000 }); },
+    // Keep the original path so an interrupted Glass session still recovers.
+    path.join(app.getPath('userData'), 'glass-voice-session.json'),
+    voiceAssistantRegistry.resolve(id),
+    captureForegroundApplicationContext,
+  );
+}
+
 async function setupMemoSttService(): Promise<void> {
   logger.info('Creating new MemoSttService instance');
   memoSttService = new MemoSttService();
+  voiceAssistantService ??= createVoiceAssistantService();
+  memoSttService.setCaptureGuard(async () => { await voiceAssistantService?.recover(); await voiceAssistantService?.cancel(); });
+  memoSttService.on('appShortcut', () => {
+    void openShortcutApplication().catch(error => {
+      logger.warn('[App shortcut] Could not open selected app:', error);
+      mainWindow?.webContents.send('audio:showToast', { message: error instanceof Error ? error.message : 'Could not open the selected app.', severity: 'error', duration: 6000 });
+    });
+  });
+  memoSttService.on('glassCapture', (captureId: string) => {
+    if (changingVoiceAssistant) return;
+    logger.info('[Voice assistant] Preparing capture ' + captureId);
+    voiceAssistantService?.begin(captureId, recordingOverlayAnchor());
+  });
+  memoSttService.on('glassEmpty', (captureId: string) => { if (voiceAssistantService?.captureId === captureId) void voiceAssistantService.cancel().catch(() => {}); });
+  memoSttService.on('glassCancel', () => { void voiceAssistantService?.cancel().catch(error => logger.warn('[Voice assistant] Could not end session:', error)); });
   
   // Set service reference in TrayService for command sending
   setMemoSttServiceForTray(memoSttService);
@@ -288,6 +325,7 @@ async function setupMemoSttService(): Promise<void> {
   const hotkey = userSettings.hotkey || 'function';
   memoSttService.setHotkey(hotkey);
   memoSttService.setLockHotkey(userSettings.lockHotkey ?? 'function+controlleft');
+  memoSttService.setGlassHotkey(userSettings.glassHotkey ?? DEFAULT_GLASS_HOTKEY);
   memoSttService.on('hotkeyCapture', capture => {
     if (!capturingRecordingHotkey) return;
     mainWindow?.webContents.send('settings:hotkeyCapture', capture);
@@ -312,7 +350,8 @@ async function setupMemoSttService(): Promise<void> {
     const timestamp = Date.now();
     const settings = loadSettings();
     const senderName = loadUserSettings().userName;
-    const cleanup = isQuitting ? undefined : captureDictationCleanup(settings.experimentalEmailFormatting);
+    const glassCaptureId = typeof data.context?.glassCaptureId === 'string' ? data.context.glassCaptureId : '';
+    const cleanup = isQuitting || glassCaptureId ? undefined : captureDictationCleanup(settings.experimentalEmailFormatting);
     deliveryQueue = deliveryQueue.then(async () => {
       let deliveryFinished = false;
       const finishDelivery = () => {
@@ -334,7 +373,8 @@ async function setupMemoSttService(): Promise<void> {
 
         const entryId = randomUUID();
         const { textToPaste, pressEnter: pressEnterThisTime, asSpoken, provenance: cleanProvenance } =
-          await formatRecordedDictation(data, settings, cleanup, senderName,
+          glassCaptureId ? { textToPaste: data.processedText || data.rawTranscript, pressEnter: false,
+            asSpoken: data.rawTranscript, provenance: undefined } : await formatRecordedDictation(data, settings, cleanup, senderName,
             input => isQuitting ? Promise.resolve(input) : punctuationService.format(input));
         if (cleanProvenance) {
           const { status, reason, latencyMs } = cleanProvenance;
@@ -349,7 +389,14 @@ async function setupMemoSttService(): Promise<void> {
         let delivery = isQuitting ? 'shutdown' : 'empty';
         let deliveryAppContext: AppContext | undefined;
 
-        if (textToPaste && !isQuitting) {
+        if (glassCaptureId && textToPaste) {
+          deliveryAppContext = await voiceAssistantService?.applicationContext(glassCaptureId);
+          let deviceId = store.get('desktopDeviceId');
+          if (!deviceId) { deviceId = `desktop-${randomUUID()}`; store.set('desktopDeviceId', deviceId); }
+          await memoDatabaseService.saveEntry(createDictationEntry({ ...data, appContext: deliveryAppContext ?? data.appContext, id: entryId, timestamp,
+            processedText: textToPaste, context: { ...data.context, delivery: 'assistant_pending', voiceAssistantId: voiceAssistantService?.assistantId } }, deviceId));
+          delivery = !isQuitting && await voiceAssistantService?.submit(glassCaptureId, textToPaste) ? 'assistant_submitted' : 'assistant_cancelled';
+        } else if (textToPaste && !isQuitting) {
           setLastTranscript(textToPaste);
           try {
             const pasteStarted = performance.now();
@@ -432,7 +479,7 @@ async function setupMemoSttService(): Promise<void> {
         const { audioCapture, finalReceivedAtMs: _timingReceipt, ...transcription } = data;
         const appContext = resolveApplicationContext(
           applicationIconService.enrichContext(deliveryAppContext ?? data.appContext),
-          !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(),
+          !glassCaptureId && !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(),
         );
         let audio: Awaited<ReturnType<typeof audioStorageService.save>> | undefined;
         if (settings.saveAudio && audioCapture?.wavBuffer) {
@@ -453,7 +500,7 @@ async function setupMemoSttService(): Promise<void> {
           processedText: textToPaste,
           rawTranscript: data.rawTranscript ?? '',
           wasProcessedByLLM: cleanProvenance ? cleanProvenance.status === 'accepted' : data.wasProcessedByLLM,
-          context: { ...data.context, ...(cleanProvenance ? { cleanup: cleanProvenance } : {}), delivery },
+          context: { ...data.context, ...(glassCaptureId ? { voiceAssistantId: voiceAssistantService?.assistantId } : {}), ...(cleanProvenance ? { cleanup: cleanProvenance } : {}), delivery },
           id: entryId,
           timestamp,
           ...(appContext ? { appContext } : {}),
@@ -709,6 +756,7 @@ const cleanupMemoStt = (): Promise<void> => {
     appUpdateService.stop();
     punctuationService.stop();
     abortGroqRequests();
+    await voiceAssistantService?.cancel();
     await memoSttService?.suspend();
     await deliveryQueue;
     memoSttService = null;
@@ -1061,6 +1109,7 @@ ipcMain.handle('settings:getInterfaceSettings', () => {
     asrModel: settings.asrModel,
     hotkey: loadUserSettings().hotkey ?? DEFAULT_RECORDING_HOTKEY,
     lockHotkey: loadUserSettings().lockHotkey ?? 'function+controlleft',
+    glassHotkey: loadUserSettings().glassHotkey ?? DEFAULT_GLASS_HOTKEY,
     sayEnterToPressEnter: settings.sayEnterToPressEnter ?? false,
     sendImmediately: settings.sendImmediately,
     handsFreeMode: settings.handsFreeMode ?? false,
@@ -1075,27 +1124,37 @@ ipcMain.handle('settings:getInterfaceSettings', () => {
   };
 });
 
-async function changeRecordingShortcut(raw: unknown, kind: 'hotkey' | 'lockHotkey'): Promise<string> {
-  const hotkey = normalizeRecordingHotkey(raw);
+async function changeRecordingShortcut(raw: unknown, kind: 'hotkey' | 'lockHotkey' | 'glassHotkey'): Promise<string> {
+  const hotkey = kind === 'glassHotkey' ? normalizeGlassHotkey(raw) : normalizeRecordingHotkey(raw);
   if (!hotkey) throw new Error('Choose a supported recording shortcut.');
   if (changingRecordingHotkey) throw new Error('Wait for the shortcut to finish changing.');
   const previous = loadUserSettings();
   const recording = kind === 'hotkey' ? hotkey : previous.hotkey ?? DEFAULT_RECORDING_HOTKEY;
   const lock = kind === 'lockHotkey' ? hotkey : previous.lockHotkey ?? 'function+controlleft';
-  if (normalizeRecordingHotkey(recording) === normalizeRecordingHotkey(lock) ||
-      (normalizeRecordingHotkey(lock) === 'function+controlleft' && normalizeRecordingHotkey(recording) === 'function+controlright')) {
-    throw new Error('Use different shortcuts for push to talk and recording lock.');
+  const glass = kind === 'glassHotkey' ? hotkey : previous.glassHotkey ?? DEFAULT_GLASS_HOTKEY;
+  const equivalent = (value: string) => {
+    const normalized = normalizeRecordingHotkey(value);
+    if (normalized === 'function+controlright' && lock === 'function+controlleft') return 'function+controlleft';
+    if (normalized === 'function+altright' && glass === 'function+altleft') return 'function+altleft';
+    return normalized;
+  };
+  const [recordingKeys, lockKeys] = [recording, lock].map(value => equivalent(value)!.split('+'));
+  const glassKeys = glass === DEFAULT_GLASS_HOTKEY ? null : equivalent(glass)!.split('+');
+  const contains = (outer: string[], inner: string[]) => inner.every(key => outer.includes(key));
+  if (equivalent(recording) === equivalent(lock) || (glassKeys &&
+      (contains(recordingKeys!, glassKeys) || contains(lockKeys!, glassKeys) || contains(glassKeys, lockKeys!)))) {
+    throw new Error('Use different shortcuts for push to talk, recording lock, and voice assistant. Voice assistant must not overlap recording lock or be part of push to talk.');
   }
-  if (hotkey === normalizeRecordingHotkey(previous[kind])) return hotkey;
+  if (hotkey === (kind === 'glassHotkey' ? normalizeGlassHotkey(previous[kind]) : normalizeRecordingHotkey(previous[kind]))) return hotkey;
   if (isRecording || isDictationProcessing) throw new Error('Finish your dictation before changing a shortcut.');
   changingRecordingHotkey = true;
   try {
-    await memoSttService?.updateHotkeys(recording, lock);
-    saveUserSettings({ hotkey: recording, lockHotkey: lock });
+    await memoSttService?.updateHotkeys(recording, lock, glass);
+    saveUserSettings({ hotkey: recording, lockHotkey: lock, glassHotkey: glass });
     updateMenuState();
     return hotkey;
   } catch (error) {
-    await memoSttService?.updateHotkeys(previous.hotkey ?? DEFAULT_RECORDING_HOTKEY, previous.lockHotkey ?? 'function+controlleft').catch(restoreError => logger.error('[Hotkey] Restore failed:', restoreError));
+    await memoSttService?.updateHotkeys(previous.hotkey ?? DEFAULT_RECORDING_HOTKEY, previous.lockHotkey ?? 'function+controlleft', previous.glassHotkey ?? DEFAULT_GLASS_HOTKEY).catch(restoreError => logger.error('[Hotkey] Restore failed:', restoreError));
     throw error;
   } finally {
     changingRecordingHotkey = false;
@@ -1104,6 +1163,7 @@ async function changeRecordingShortcut(raw: unknown, kind: 'hotkey' | 'lockHotke
 
 ipcMain.handle('settings:setRecordingHotkey', (_event, raw: unknown) => changeRecordingShortcut(raw, 'hotkey'));
 ipcMain.handle('settings:setRecordingLockHotkey', (_event, raw: unknown) => changeRecordingShortcut(raw, 'lockHotkey'));
+ipcMain.handle('settings:setGlassHotkey', (_event, raw: unknown) => changeRecordingShortcut(raw, 'glassHotkey'));
 ipcMain.handle('settings:beginHotkeyCapture', async () => {
   if (!mainWindow?.isFocused()) throw new Error('Keep Settings open while recording a shortcut.');
   if (isRecording || isDictationProcessing || changingRecordingHotkey) throw new Error('Finish your dictation before recording a shortcut.');
@@ -1248,3 +1308,124 @@ ipcMain.handle('export:json', async (_event, document: unknown) => {
     return { success: false, error: error instanceof Error ? error.message : 'Export failed' };
   }
 });
+
+async function voiceAssistantStatus(): Promise<VoiceAssistantStatus> {
+  const selectedId = store.get('voiceAssistantId');
+  const destinations = voiceAssistantRegistry.list();
+  if (!destinations.some(destination => destination.id === selectedId)) destinations.push(voiceAssistantRegistry.resolve(selectedId));
+  return {
+    enabled: store.get('glassVoiceEnabled') === true,
+    selectedId,
+    ready: process.platform === 'darwin' && await voiceAssistantService?.probe() === true,
+    assistants: destinations.map(({ id, name }) => ({ id, name })),
+  };
+}
+
+async function selectVoiceAssistant(raw: unknown): Promise<VoiceAssistantStatus> {
+  if (raw !== null && typeof raw !== 'string') throw new Error('Choose a voice assistant or Off.');
+  if (changingVoiceAssistant || isRecording || isDictationProcessing || capturingRecordingHotkey || changingRecordingHotkey) {
+    throw new Error('Finish the current dictation or shortcut change first.');
+  }
+  const enabled = raw !== null;
+  const previousId = store.get('voiceAssistantId');
+  const previousEnabled = store.get('glassVoiceEnabled') === true;
+  const previousAppPath = store.get('shortcutAppPath');
+  const id = typeof raw === 'string' ? raw : previousId;
+  if (enabled && !voiceAssistantRegistry.list().some(destination => destination.id === id)) {
+    throw new Error('Open the app and enable its Memo voice connection first.');
+  }
+  if (enabled && (process.platform !== 'darwin' || store.get('handsFreeMode') || store.get('selectedSystemMicName'))) {
+    throw new Error('Voice assistant requires push-to-talk mode and the default system microphone.');
+  }
+  if (id === previousId && enabled === previousEnabled) return voiceAssistantStatus();
+  changingVoiceAssistant = true;
+  try {
+    const previous = voiceAssistantService ?? createVoiceAssistantService(previousId);
+    const next = id === previousId ? previous : createVoiceAssistantService(id);
+    // Glass is a built-in destination and can be selected while it is closed.
+    if (enabled && id !== 'glass' && !await next.probe()) throw new Error(`Open ${next.assistantName} and enable its Memo voice connection first.`);
+    await previous.recover();
+    await previous.cancel();
+    store.set('voiceAssistantId', id);
+    store.set('shortcutAppPath', null);
+    store.set('glassVoiceEnabled', enabled);
+    voiceAssistantService = next;
+    try {
+      await memoSttService?.restart();
+    } catch (error) {
+      store.set('voiceAssistantId', previousId);
+      store.set('shortcutAppPath', previousAppPath);
+      store.set('glassVoiceEnabled', previousEnabled);
+      voiceAssistantService = previous;
+      await memoSttService?.restart().catch(restoreError => logger.error('[Voice assistant] Restore failed:', restoreError));
+      throw error;
+    }
+    return await voiceAssistantStatus();
+  } finally {
+    changingVoiceAssistant = false;
+  }
+}
+
+ipcMain.handle('voice-assistant:get', () => voiceAssistantStatus());
+ipcMain.handle('voice-assistant:select', (_event, id: unknown) => selectVoiceAssistant(id));
+
+async function appShortcutStatus(): Promise<AppShortcutState> {
+  const applications = process.platform === 'darwin' ? await applicationLauncher.list() : [];
+  const legacyVoiceName = store.get('glassVoiceEnabled') === true ? voiceAssistantRegistry.resolve(store.get('voiceAssistantId')).name : undefined;
+  return { selectedPath: store.get('shortcutAppPath'), applications,
+    ...(legacyVoiceName ? { legacyVoiceName, voiceAssistantId: store.get('voiceAssistantId') } : {}) };
+}
+
+async function selectShortcutApplication(raw: unknown): Promise<AppShortcutState> {
+  if (process.platform !== 'darwin') throw new Error('App shortcuts are available on macOS.');
+  if (raw !== null && typeof raw !== 'string') throw new Error('Choose an app or Off.');
+  if (changingVoiceAssistant || openingShortcutApp || isRecording || isDictationProcessing || capturingRecordingHotkey || changingRecordingHotkey) {
+    throw new Error('Finish the current dictation or shortcut change first.');
+  }
+  if (raw === GLASS_VOICE_TARGET) {
+    await selectVoiceAssistant('glass');
+    return appShortcutStatus();
+  }
+  const selectedPath = typeof raw === 'string' ? raw : null;
+  changingVoiceAssistant = true;
+  try {
+    if (selectedPath !== null && !(await applicationLauncher.list()).some(application => application.path === selectedPath)) {
+      throw new Error('That app is no longer available. Choose another app.');
+    }
+    const previousPath = store.get('shortcutAppPath');
+    const previousVoice = store.get('glassVoiceEnabled') === true;
+    if (selectedPath === previousPath && !previousVoice) return await appShortcutStatus();
+    await voiceAssistantService?.recover();
+    await voiceAssistantService?.cancel();
+    store.set('shortcutAppPath', selectedPath);
+    store.set('glassVoiceEnabled', false);
+    try {
+      await memoSttService?.restart();
+    } catch (error) {
+      store.set('shortcutAppPath', previousPath);
+      store.set('glassVoiceEnabled', previousVoice);
+      await memoSttService?.restart().catch(restoreError => logger.error('[App shortcut] Restore failed:', restoreError));
+      throw error;
+    }
+    return await appShortcutStatus();
+  } finally {
+    changingVoiceAssistant = false;
+  }
+}
+
+async function openShortcutApplication(): Promise<void> {
+  const selectedPath = store.get('shortcutAppPath');
+  if (!selectedPath || changingVoiceAssistant || openingShortcutApp || isQuitting) return;
+  if (isDictationProcessing) throw new Error('Finish the current dictation before opening an app.');
+  openingShortcutApp = true;
+  try {
+    await voiceAssistantService?.recover();
+    await voiceAssistantService?.cancel();
+    await applicationLauncher.open(selectedPath);
+  } finally {
+    openingShortcutApp = false;
+  }
+}
+
+ipcMain.handle('app-shortcut:get', () => appShortcutStatus());
+ipcMain.handle('app-shortcut:select', (_event, applicationPath: unknown) => selectShortcutApplication(applicationPath));

@@ -20,9 +20,15 @@ Groq server. `npm run test:experiments` runs historical cleanup experiments sepa
 
 ## Local dictation
 
-`npm run dev` builds the standalone Conomo runtime before starting Memo. Conomo
-owns the shared streaming ASR process and vocabulary decoder. Memo supplies audio
-and hints through the worker/socket interface; model selection stays in Conomo.
+`npm run dev` prepares Conomo before starting Memo. When a private Conomo runtime
+is installed in `/Applications/Memo.app`, development reuses that runtime with
+its matching, verified model assets. This keeps the development worker and model
+format consistent with the installed release. Otherwise it builds the public
+runtime described below. Quit the installed Memo before starting development;
+both launches use the same settings and history.
+
+Conomo owns speech recognition. Memo supplies audio and hints through the
+worker/socket interface; model selection stays in Conomo.
 
 `npm run build:conomo` provisions a managed Python 3.12 runtime and fetches the
 public model revision pinned in `runtimes/conomo/conomo/model-manifest.json`.
@@ -37,6 +43,9 @@ streaming, endpoint ownership, phrase boosting, and test commands.
 
 The local punctuation path runs by default and when optional Groq cleanup fails.
 Packaged builds omit transcript comparison logs.
+
+See [the Fn+Fn app shortcut](voice-assistants.md) for the installed-app picker,
+app activation, and compatibility with the earlier Glass voice connection.
 
 ## Packaging boundary
 

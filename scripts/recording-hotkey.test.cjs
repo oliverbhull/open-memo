@@ -6,12 +6,14 @@ const { transformSync } = require('esbuild');
 const sharedModule = { exports: {} };
 vm.runInNewContext(transformSync(fs.readFileSync('electron/shared/recordingHotkey.ts', 'utf8'), { loader: 'ts', format: 'cjs' }).code,
   { module: sharedModule, exports: sharedModule.exports });
-const { RECORDING_KEYS, DEFAULT_RECORDING_HOTKEY, normalizeRecordingHotkey, recordingHotkeyLabel, recordingLockModifier } = sharedModule.exports;
+const { RECORDING_KEYS, DEFAULT_GLASS_HOTKEY, DEFAULT_RECORDING_HOTKEY, normalizeGlassHotkey, normalizeRecordingHotkey, recordingHotkeyLabel, recordingLockModifier } = sharedModule.exports;
 
-function harness({ recording = false, processing = false, status = 'running', fail = false } = {}) {
+function harness({ recording = false, processing = false, status = 'running', fail = false, failGlass = false } = {}) {
   const calls = [];
   let saved = 'function';
   let savedLock = 'function+controlleft';
+  let savedGlass = DEFAULT_GLASS_HOTKEY;
+  const configuredGlass = [];
   let restarts = 0;
   let handler;
   const source = fs.readFileSync('electron/main/index.ts', 'utf8');
@@ -19,14 +21,16 @@ function harness({ recording = false, processing = false, status = 'running', fa
   const end = source.indexOf("ipcMain.handle('settings:setRecordingHotkey'", begin);
   const context = {
     ipcMain: { handle: (_channel, callback) => { handler = callback; } },
-    normalizeRecordingHotkey, DEFAULT_RECORDING_HOTKEY,
+    normalizeRecordingHotkey, normalizeGlassHotkey, DEFAULT_GLASS_HOTKEY, DEFAULT_RECORDING_HOTKEY,
     changingRecordingHotkey: false, isRecording: recording, isDictationProcessing: processing,
-    loadUserSettings: () => ({ hotkey: saved, lockHotkey: savedLock }),
-    saveUserSettings: ({ hotkey, lockHotkey }) => { calls.push('save:' + hotkey); saved = hotkey; savedLock = lockHotkey; },
+    loadUserSettings: () => ({ hotkey: saved, lockHotkey: savedLock, glassHotkey: savedGlass }),
+    saveUserSettings: ({ hotkey, lockHotkey, glassHotkey }) => { calls.push('save:' + hotkey); saved = hotkey; savedLock = lockHotkey; savedGlass = glassHotkey; },
     updateMenuState: () => calls.push('menu'),
     logger: { error() {} },
     memoSttService: {
-      updateHotkeys: async (recording, lock) => {
+      updateHotkeys: async (recording, lock, glass) => {
+        configuredGlass.push(glass);
+        if (failGlass && glass !== DEFAULT_GLASS_HOTKEY) throw new Error('listener failed');
         calls.push('keys:' + recording + '|' + lock);
         if (fail && recording !== 'function') throw new Error('listener failed');
       },
@@ -34,7 +38,7 @@ function harness({ recording = false, processing = false, status = 'running', fa
   };
   vm.runInNewContext(transformSync(source.slice(begin, end), { loader: 'ts', format: 'cjs' }).code + '\nhandler = changeRecordingShortcut;', Object.assign(context, { handler: null }));
   handler = context.handler;
-  return { change: (key, kind = 'hotkey') => handler(key, kind), calls, context, saved: () => saved, restarts: () => restarts };
+  return { change: (key, kind = 'hotkey') => handler(key, kind), calls, context, configuredGlass, savedGlass: () => savedGlass, saved: () => saved, restarts: () => restarts };
 }
 
 test('shortcut options match native keys and legacy aliases stay compatible', () => {
@@ -98,4 +102,60 @@ test('recording lock is saved independently and duplicate actions are rejected',
   assert.equal(await h.change('cmd+shift+space', 'lockHotkey'), 'shiftleft+metaleft+space');
   assert.deepEqual(h.calls, ['keys:function|shiftleft+metaleft+space', 'save:function', 'menu']);
   await assert.rejects(h.change('function', 'lockHotkey'), /different shortcuts/);
+});
+
+
+test('Glass shortcut is saved independently, propagated live, and reset to double Fn', async () => {
+  const h = harness();
+  assert.equal(await h.change('cmd+space', 'glassHotkey'), 'metaleft+space');
+  assert.equal(h.savedGlass(), 'metaleft+space');
+  assert.equal(h.configuredGlass.at(-1), 'metaleft+space');
+  await h.change('f8');
+  assert.equal(h.savedGlass(), 'metaleft+space');
+  assert.equal(h.configuredGlass.at(-1), 'metaleft+space');
+  await h.change(DEFAULT_GLASS_HOTKEY, 'glassHotkey');
+  assert.equal(h.savedGlass(), DEFAULT_GLASS_HOTKEY);
+});
+
+test('Glass conflicts include the default lock and Option-side aliases', async () => {
+  for (const key of ['function', 'function+controlleft', 'function+controlright']) {
+    const h = harness();
+    await assert.rejects(h.change(key, 'glassHotkey'), /different shortcuts/);
+    assert.deepEqual(h.calls, []);
+  }
+  const h = harness();
+  await h.change('function+altleft', 'glassHotkey');
+  await assert.rejects(h.change('function+altright'), /different shortcuts/);
+  await assert.rejects(h.change('function+altleft', 'lockHotkey'), /different shortcuts/);
+});
+
+test('failed Glass shortcut updates restore the original listener and persisted value', async () => {
+  const h = harness({ failGlass: true });
+  await assert.rejects(h.change('f8', 'glassHotkey'), /listener failed/);
+  assert.equal(h.savedGlass(), DEFAULT_GLASS_HOTKEY);
+  assert.deepEqual(h.configuredGlass, ['f8', DEFAULT_GLASS_HOTKEY]);
+  assert.equal(h.calls.some(call => call.startsWith('save:')), false);
+});
+
+
+test('a Glass shortcut cannot shadow push to talk or trigger recording lock along the way', async () => {
+  const h = harness();
+  await h.change('function+altleft', 'glassHotkey');
+  h.calls.length = 0;
+  await assert.rejects(h.change('function+controlleft+space', 'glassHotkey'), /overlap recording lock/);
+  await assert.rejects(h.change('function+altleft+space', 'lockHotkey'), /overlap recording lock/);
+  await assert.rejects(h.change('function+altleft+space'), /part of push to talk/);
+  assert.deepEqual(h.calls, []);
+});
+
+
+test('double Fn is a gesture, not a chord conflicting with plain Fn', async () => {
+  assert.equal(normalizeGlassHotkey('double-function'), DEFAULT_GLASS_HOTKEY);
+  assert.equal(normalizeRecordingHotkey('double-function'), null);
+  const h = harness();
+  await h.change('f8', 'glassHotkey');
+  await h.change(DEFAULT_GLASS_HOTKEY, 'glassHotkey');
+  assert.equal(h.saved(), 'function');
+  assert.equal(h.savedGlass(), 'double-function');
+  assert.equal(h.configuredGlass.at(-1), 'double-function');
 });

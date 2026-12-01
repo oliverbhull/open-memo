@@ -70,6 +70,31 @@ test('native apps and entries without a website use app icons without network', 
   } finally { global.fetch = original; }
 });
 
+test('context enrichment retains the Glass browser location through history saving', () => {
+  const service = loadIcons();
+  const context = { appName: 'Safari', windowTitle: 'Leaderboard', bundleId: 'com.apple.Safari', websiteDomain: 'huggingface.co', documentUrl: 'https://huggingface.co/spaces/hf-audio/open_asr_leaderboard' };
+  assert.deepEqual(service.enrichContext(context), context);
+  assert.equal(service.enrichContext({ ...context, bundleId: 'com.apple.TextEdit' }).documentUrl, undefined);
+});
+
+test('the app picker gets artwork from each exact bundle, including apps with the same name', async () => {
+  const service = loadIcons();
+  service.resolveRunningApplication = () => { throw Error('must use the supplied app path'); };
+  const calls = [];
+  service.loadBundleIcon = file => {
+    calls.push(file);
+    return { isEmpty: () => false, toDataURL: () => `data:image/png;base64,${file}` };
+  };
+  for (const file of ['/Applications/Editor.app', '/Users/test/Applications/Editor.app']) {
+    assert.equal(await service.getIconDataUrl('Editor', undefined, undefined, file), `data:image/png;base64,${file}`);
+    await service.getIconDataUrl('Editor', undefined, undefined, file);
+  }
+  assert.deepEqual(calls, ['/Applications/Editor.app', '/Users/test/Applications/Editor.app']);
+  for (const file of ['Editor.app', '/Applications/NotAnApp', '']) {
+    assert.equal(await service.getIconDataUrl('Editor', undefined, undefined, file), null);
+  }
+});
+
 
 test('favicon redirects such as Gmail CDN are followed, with ICO support', async () => {
   const original = global.fetch;

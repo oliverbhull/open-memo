@@ -7,7 +7,7 @@ interface PlayButtonProps {
 }
 
 export function PlayButton({ entryId, size = 18 }: PlayButtonProps) {
-  const { primary } = useTheme();
+  const { primaryText: primary } = useTheme();
   const { isPlaying, isLoading, toggle } = useAudioPlayback(entryId);
 
   return (

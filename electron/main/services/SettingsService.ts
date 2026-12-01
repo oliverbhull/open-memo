@@ -6,7 +6,7 @@ import Store from 'electron-store';
 import { resolveWindowsSpeechModel } from './windowsRuntime';
 import { StoreSchema, storeDefaults } from './StoreSchema';
 import { clampPhraseReplacementRulesFromInput } from './phraseReplacement';
-import { DEFAULT_RECORDING_HOTKEY, normalizeRecordingHotkey } from '../../shared/recordingHotkey';
+import { DEFAULT_GLASS_HOTKEY, DEFAULT_RECORDING_HOTKEY, normalizeGlassHotkey, normalizeRecordingHotkey } from '../../shared/recordingHotkey';
 import type {
   PhraseReplacementRule,
   AsrModelId,
@@ -28,6 +28,7 @@ export interface UserSettings {
   onboardedUsers?: string[];
   hotkey?: string;
   lockHotkey?: string;
+  glassHotkey?: string;
 }
 
 function boundedString(raw: unknown, maxLength = 200): string | null {
@@ -98,6 +99,7 @@ export function loadUserSettings(): UserSettings {
     ...(userName ? { userName } : {}),
     ...(hotkey ? { hotkey } : {}),
     lockHotkey: normalizeRecordingHotkey(store.get('lockHotkey')) ?? (process.platform === 'win32' ? 'controlright+shiftleft' : 'function+controlleft'),
+    glassHotkey: normalizeGlassHotkey(store.get('glassHotkey')) ?? DEFAULT_GLASS_HOTKEY,
     ...(onboardedUsers.length > 0 ? { onboardedUsers } : {}),
   };
 }
@@ -115,6 +117,12 @@ export function saveUserSettings(next: UserSettings): void {
     if (!hotkey) throw new Error('Choose a supported recording lock shortcut.');
     store.set('lockHotkey', hotkey);
   }
+  if (next.glassHotkey !== undefined) {
+    const hotkey = normalizeGlassHotkey(next.glassHotkey);
+    if (!hotkey) throw new Error('Choose a supported voice assistant shortcut.');
+    store.set('glassHotkey', hotkey);
+  }
+
 }
 
 function migrateSettingsJson(raw: Record<string, unknown>): void {

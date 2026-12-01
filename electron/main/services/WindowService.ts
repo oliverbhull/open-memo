@@ -8,6 +8,7 @@ import { hideOverlayGlass, showOverlayGlass } from './OverlayGlassService';
 import { store } from './SettingsService';
 
 let overlayWindow: BrowserWindow | null = null;
+let externalOverlay = false;
 let overlayRecordingState = false; // Track last recording state to prevent unnecessary updates
 
 /**
@@ -180,7 +181,7 @@ export function updateOverlayVisibility(isRecording: boolean) {
   }
   overlayRecordingState = isRecording;
   
-  if (isRecording) {
+  if (isRecording && !externalOverlay) {
     // Always recreate fresh on the active display so transparency works
     // correctly on whichever monitor the user is currently looking at.
     destroyOverlay();
@@ -201,4 +202,14 @@ export function sendAudioLevels(levels: number[]) {
       // Silently ignore errors
     }
   }
+}
+
+/** Exact center of the existing floating recording pill. */
+export function recordingOverlayAnchor(): { x: number; y: number } {
+  const bounds = overlayWindow?.getBounds() ?? getOverlayBounds(OVERLAY_WINDOW_WIDTH, OVERLAY_WINDOW_HEIGHT);
+  return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+}
+export function setExternalOverlay(active: boolean): void {
+  externalOverlay = active; destroyOverlay();
+  if (!active && overlayRecordingState) createOverlayWindow();
 }

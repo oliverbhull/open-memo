@@ -1,8 +1,9 @@
 import React from 'react';
-import { brightenAccentColor, DEFAULT_ACCENT_COLOR } from '../utils/colorUtils';
+import { normalizeAccentColor, accentForeground, accentTextColor, DEFAULT_ACCENT_COLOR } from '../utils/colorUtils';
 
 type ThemeContextValue = {
   primary: string;
+  primaryText: string;
   setPrimary: (c: string) => void;
 };
 
@@ -10,12 +11,14 @@ const ThemeContext = React.createContext<ThemeContextValue | undefined>(undefine
 
 function applyPrimary(color: string) {
   document.documentElement.style.setProperty('--primary', color);
+  document.documentElement.style.setProperty('--primary-foreground', accentForeground(color));
+  document.documentElement.style.setProperty('--primary-text', accentTextColor(color));
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [primary, setPrimaryState] = React.useState<string>(() => {
     const stored = localStorage.getItem('primary');
-    return brightenAccentColor(stored || DEFAULT_ACCENT_COLOR);
+    return normalizeAccentColor(stored || DEFAULT_ACCENT_COLOR);
   });
 
   React.useEffect(() => {
@@ -28,7 +31,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const value: ThemeContextValue = {
     primary,
-    setPrimary: (c) => setPrimaryState(brightenAccentColor(c)),
+    primaryText: accentTextColor(primary),
+    setPrimary: (c) => setPrimaryState(normalizeAccentColor(c)),
   };
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

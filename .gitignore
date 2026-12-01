@@ -118,6 +118,7 @@ docs/*
 !docs/cleanup-production-candidate.md
 !docs/experimental-email-formatting.md
 !docs/browser-context.md
+!docs/voice-assistants.md
 !docs/faithful-dictation.md
 !docs/clean-v1/
 .env.example

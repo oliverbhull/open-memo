@@ -1,38 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useTheme } from '../context/ThemeContext';
-import { hexToHsl, accentColorAtHue } from '../utils/colorUtils';
+import { hexToHsl, accentColorAtHue, normalizeAccentColor, ACCENT_HUE_GRADIENT } from '../utils/colorUtils';
 import { storageService } from '../services/StorageService';
 import { ActivityInsights } from './ActivityInsights';
 import { buildTranscriptionExport } from '../services/transcriptionExport';
-import { DEFAULT_RECORDING_HOTKEY, normalizeRecordingHotkey, recordingHotkeyLabel, recordingHotkeyParts } from '../../../shared/recordingHotkey';
+import { DEFAULT_GLASS_HOTKEY, DEFAULT_RECORDING_HOTKEY, normalizeRecordingHotkey, recordingHotkeyLabel, recordingHotkeyParts } from '../../../shared/recordingHotkey';
 import type {
   AsrModelId,
   DictationLatency,
   MicrophoneInputState,
   PhraseReplacementRule,
 } from '../../../shared/electron-api';
+import type { AppShortcutState } from '../../../shared/appShortcut';
+import { AppShortcutPicker } from './AppShortcutPicker';
 import '../styles/glass.css';
 import '../styles/settings.css';
 
 interface SettingsProps {
-  onClose: () => void;
+  children: React.ReactNode;
+  sidebarFooter?: React.ReactNode;
 }
-
-const FolderIcon = () => (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-  </svg>
-);
 
 const ToggleTile = ({ title, description, checked, disabled = false, experimental = false, requires, onChange }: {
   title: string;
@@ -55,20 +42,38 @@ const ToggleTile = ({ title, description, checked, disabled = false, experimenta
   </label>
 );
 
+const SettingsGroup = ({ title, children }: { title: string; children: React.ReactNode }) => (
+  <section className="settings-group" aria-label={title}>
+    <h2>{title}</h2>
+    <div className="settings-grid">{children}</div>
+  </section>
+);
+
 const SETTINGS_SECTIONS = [
+  { id: 'home', label: 'Home' },
   { id: 'activity', label: 'Activity' },
-  { id: 'audio', label: 'Audio' },
+  { id: 'general', label: 'General' },
   { id: 'writing', label: 'Writing' },
   { id: 'snippets', label: 'Snippets' },
-  { id: 'general', label: 'General' },
 ] as const;
 
 type SettingsSection = typeof SETTINGS_SECTIONS[number]['id'];
 
+const ACCENT_PRESETS = [
+  { name: 'Red', hue: 0 },
+  { name: 'Orange', hue: 30 },
+  { name: 'Yellow', hue: 60 },
+  { name: 'Green', hue: 120 },
+  { name: 'Cyan', hue: 180 },
+  { name: 'Blue', hue: 240 },
+  { name: 'Purple', hue: 270 },
+  { name: 'Pink', hue: 300 },
+].map(preset => ({ ...preset, color: accentColorAtHue(preset.hue) }));
+
 const SectionIcon = ({ section }: { section: SettingsSection }) => {
   const paths: Record<SettingsSection, React.ReactNode> = {
+    home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" /></>,
     activity: <><path d="M4 19V9m5 10V5m5 14v-7m5 7V3" /></>,
-    audio: <><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8" /></>,
     writing: <><path d="m16 3 5 5-12 12-6 1 1-6L16 3ZM13 6l5 5" /></>,
     snippets: <><rect x="7" y="7" width="14" height="14" rx="3" /><path d="M17 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2M11 12h6m-6 4h4" /></>,
     general: <><path d="M4 6h16M4 12h16M4 18h16" /><circle cx="8" cy="6" r="2" fill="currentColor" stroke="none" /><circle cx="16" cy="12" r="2" fill="currentColor" stroke="none" /><circle cx="10" cy="18" r="2" fill="currentColor" stroke="none" /></>,
@@ -82,7 +87,7 @@ function toLocalDateTime(timestamp: number): string {
   return localTime.toISOString().slice(0, 16);
 }
 
-export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
+export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) => {
   const { primary, setPrimary } = useTheme();
   const [speechModel, setSpeechModel] = useState<AsrModelId>('whisper-base.en-q5_1');
   const [speechModelSaving, setSpeechModelSaving] = useState(false);
@@ -99,8 +104,9 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [hotkeySaving, setHotkeySaving] = useState(false);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const [lockHotkey, setLockHotkey] = useState('function+controlleft');
-  const [captureTarget, setCaptureTarget] = useState<'hotkey' | 'lockHotkey' | null>(null);
-  const captureTargetRef = useRef<'hotkey' | 'lockHotkey' | null>(null);
+  const [glassHotkey, setGlassHotkey] = useState(DEFAULT_GLASS_HOTKEY);
+  const [captureTarget, setCaptureTarget] = useState<'hotkey' | 'lockHotkey' | 'glassHotkey' | null>(null);
+  const captureTargetRef = useRef<'hotkey' | 'lockHotkey' | 'glassHotkey' | null>(null);
   const [captureKeys, setCaptureKeys] = useState<string[]>([]);
   const [captureStarting, setCaptureStarting] = useState(false);
   const [microphoneState, setMicrophoneState] = useState<MicrophoneInputState | null>(null);
@@ -108,6 +114,39 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [microphoneError, setMicrophoneError] = useState<string | null>(null);
   const [saveAudio, setSaveAudio] = useState(false);
   const [dictationSounds, setDictationSounds] = useState(true);
+  const [appShortcut, setAppShortcut] = useState<AppShortcutState | null>(null);
+  const [appShortcutError, setAppShortcutError] = useState<string | null>(null);
+  const [appShortcutBusy, setAppShortcutBusy] = useState(false);
+  const appShortcutChanging = useRef(false);
+  const appShortcutRequest = useRef(0);
+  useEffect(() => {
+    if (window.electronAPI.platform !== 'darwin') return;
+    let disposed = false;
+    const refresh = () => {
+      if (appShortcutChanging.current) return;
+      const request = ++appShortcutRequest.current;
+      void window.electronAPI.appShortcut.getStatus().then(value => {
+        if (!disposed && request === appShortcutRequest.current) {
+          setAppShortcut(value);
+          setAppShortcutError(null);
+        }
+      }).catch(error => {
+        if (!disposed && request === appShortcutRequest.current) setAppShortcutError(String(error.message || error));
+      });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { disposed = true; window.removeEventListener('focus', refresh); };
+  }, []);
+  const selectAppShortcut = async (id: string | null) => {
+    appShortcutChanging.current = true;
+    ++appShortcutRequest.current;
+    setAppShortcutBusy(true);
+    setAppShortcutError(null);
+    try { setAppShortcut(await window.electronAPI.appShortcut.select(id)); }
+    catch (error) { setAppShortcutError(error instanceof Error ? error.message : String(error)); }
+    finally { appShortcutChanging.current = false; setAppShortcutBusy(false); }
+  };
   const [experimentalEmailFormatting, setExperimentalEmailFormatting] = useState(false);
   const [groqKeySaved, setGroqKeySaved] = useState(false);
   const [groqKeyDraft, setGroqKeyDraft] = useState('');
@@ -125,6 +164,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const snippetInputRef = useRef<HTMLInputElement>(null);
   const snippetTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [colorBarHue, setColorBarHue] = useState(0);
+  const [accentHexDraft, setAccentHexDraft] = useState(primary.toUpperCase());
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFrom, setExportFrom] = useState('');
   const [exportTo, setExportTo] = useState('');
@@ -132,7 +172,12 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLElement>(null);
-  const [activeSection, setActiveSection] = useState<SettingsSection>('activity');
+  const [activeSection, setActiveSection] = useState<SettingsSection>('home');
+
+  useEffect(() => window.electronAPI.onOpenSettings(() => {
+    setActiveSection('general');
+    pageRef.current?.focus();
+  }), []);
 
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
@@ -149,7 +194,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
         void window.electronAPI.interface.endHotkeyCapture();
         captureTargetRef.current = null;
         setCaptureTarget(null);
-      } else onClose();
+      }
     }
   };
 
@@ -158,6 +203,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       setSpeechModel(settings.asrModel);
       setRecordingHotkey(settings.hotkey ?? DEFAULT_RECORDING_HOTKEY);
       setLockHotkey(settings.lockHotkey ?? 'function+controlleft');
+      setGlassHotkey(settings.glassHotkey ?? DEFAULT_GLASS_HOTKEY);
       setHotkeyLoaded(true);
       setSayEnterToPressEnter(settings.sayEnterToPressEnter ?? false);
       setSendImmediately(settings.sendImmediately);
@@ -207,16 +253,18 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
-  const changeRecordingHotkey = async (next: string, kind: 'hotkey' | 'lockHotkey' = 'hotkey') => {
+  const changeRecordingHotkey = async (next: string, kind: 'hotkey' | 'lockHotkey' | 'glassHotkey' = 'hotkey') => {
     if (hotkeySaving) return;
     setHotkeySaving(true);
     setHotkeyError(null);
     try {
       const saved = kind === 'hotkey'
         ? await window.electronAPI.interface.setRecordingHotkey(next)
-        : await window.electronAPI.interface.setRecordingLockHotkey(next);
+        : kind === 'lockHotkey' ? await window.electronAPI.interface.setRecordingLockHotkey(next)
+        : await window.electronAPI.interface.setGlassHotkey(next);
       if (kind === 'hotkey') setRecordingHotkey(saved);
-      else setLockHotkey(saved);
+      else if (kind === 'lockHotkey') setLockHotkey(saved);
+      else setGlassHotkey(saved);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not change the recording key. Please try again.';
       setHotkeyError(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
@@ -225,7 +273,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
-  const beginShortcutCapture = async (kind: 'hotkey' | 'lockHotkey') => {
+  const beginShortcutCapture = async (kind: 'hotkey' | 'lockHotkey' | 'glassHotkey') => {
     captureTargetRef.current = kind;
     setCaptureTarget(kind);
     setCaptureKeys([]);
@@ -376,8 +424,20 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     if (primary) {
       const [h] = hexToHsl(primary);
       setColorBarHue(previous => h === 0 && previous === 360 ? 360 : h);
+      setAccentHexDraft(primary.toUpperCase());
     }
   }, [primary]);
+
+  const applyAccentHex = () => {
+    const hex = accentHexDraft.trim();
+    if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) {
+      const normalized = normalizeAccentColor(hex);
+      setPrimary(normalized);
+      setAccentHexDraft(normalized.toUpperCase());
+    } else {
+      setAccentHexDraft(primary.toUpperCase());
+    }
+  };
 
   const openExportPicker = async () => {
     setExportOpen(true);
@@ -522,11 +582,15 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   );
 
   return (
-    <div className="settings-page settings-dashboard" ref={pageRef} role="region" aria-label="Settings" tabIndex={-1}
+    <div className="settings-page settings-dashboard" ref={pageRef} role="region" aria-label="Memo" tabIndex={-1}
       onKeyDown={handlePageKeyDown}>
         <div className="settings-shell">
-          <nav className="settings-sidebar" aria-label="Settings sections">
-            {SETTINGS_SECTIONS.map(section => (
+          <aside className="settings-sidebar">
+            {[{ label: 'Workspace', sections: SETTINGS_SECTIONS.slice(0, 2) },
+              { label: 'Settings', sections: SETTINGS_SECTIONS.slice(2) }].map(group => (
+              <nav key={group.label} className="settings-nav-group" aria-label={group.label}>
+                <span className="settings-nav-label" aria-hidden="true">{group.label}</span>
+                {group.sections.map(section => (
               <button key={section.id} type="button" className="settings-nav-item"
                 aria-label={section.label} title={section.label}
                 aria-current={activeSection === section.id ? 'page' : undefined}
@@ -535,12 +599,27 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 <SectionIcon section={section.id} />
                 <span>{section.label}</span>
               </button>
+                ))}
+              </nav>
             ))}
-          </nav>
-          <main className="settings-content" ref={contentRef}>
+            {sidebarFooter && <div className="settings-sidebar-footer">{sidebarFooter}</div>}
+          </aside>
+          <main className="settings-content" data-section={activeSection} ref={contentRef}>
+            {activeSection !== 'home' && <header className={`settings-page-heading${activeSection === 'snippets' ? ' settings-page-heading--snippets' : ''}`}>
+              <h1>{SETTINGS_SECTIONS.find(section => section.id === activeSection)?.label}</h1>
+              <p className="settings-help">{activeSection === 'activity' ? 'Your dictation usage and transcription exports.'
+                : activeSection === 'general' ? 'Shortcuts, recording, and how Memo runs on your computer.'
+                : activeSection === 'snippets' ? 'Replace a spoken phrase with your saved text.'
+                : 'The words Memo recognizes, how text is cleaned up, and when it is sent.'}</p>
+              {activeSection === 'snippets' && <button type="button" className="settings-button settings-snippet-add" disabled={snippetBusy || !!snippetDraft}
+                onClick={event => addPhraseRule(event.currentTarget)}>Add new</button>}
+            </header>}
+            <section id="settings-panel-home" className="settings-panel settings-panel--home" aria-label="Home" hidden={activeSection !== 'home'}>
+              {children}
+            </section>
             <section id="settings-panel-activity" className="settings-panel" aria-label="Activity" hidden={activeSection !== 'activity'}>
               <section className="settings-activity-panel" aria-label="Dictation activity">
-                <ActivityInsights />
+                {activeSection === 'activity' && <ActivityInsights />}
                 <div className="settings-export-actions">
                   <button type="button" className="settings-text-button settings-text-button--accent" aria-expanded={exportOpen} aria-controls="settings-export"
                     onClick={() => {
@@ -569,8 +648,67 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 )}
               </section>
             </section>
-            <section id="settings-panel-audio" className="settings-panel" aria-label="Audio" hidden={activeSection !== 'audio'}>
-              <div className="settings-grid">
+            <section id="settings-panel-general" className="settings-panel settings-stack" aria-label="General" hidden={activeSection !== 'general'}>
+              <SettingsGroup title="Shortcuts">
+                <section className="settings-shortcuts" aria-label="Keyboard shortcuts" aria-busy={hotkeySaving}>
+                    {window.electronAPI.platform === 'win32' && <p className="settings-help">Choose a key or combination, such as Right Control or F8. Most Windows keyboards do not expose the Fn key to apps; F1–F12 are separate keys.</p>}
+                  {([
+                    { kind: 'hotkey', title: 'Push to talk', description: 'Hold to record. Release to transcribe.', value: recordingHotkey, fallback: DEFAULT_RECORDING_HOTKEY },
+                    { kind: 'lockHotkey', title: 'Recording lock', description: 'Press to start recording. Press again to stop.', value: lockHotkey, fallback: 'function+controlleft' },
+                    { kind: 'glassHotkey', title: appShortcut?.legacyVoiceName ? 'Voice assistant' : 'Open app', description: appShortcut?.legacyVoiceName ? (glassHotkey === DEFAULT_GLASS_HOTKEY ? 'Tap Fn, then hold Fn to speak. Release to send to your assistant.' : 'Hold to speak. Release to send to your assistant.') : glassHotkey === DEFAULT_GLASS_HOTKEY ? 'Double-tap Fn to open your selected app.' : 'Press to open your selected app.', value: glassHotkey, fallback: DEFAULT_GLASS_HOTKEY },
+                  ] as const).filter(shortcut => shortcut.kind !== 'glassHotkey' || window.electronAPI.platform === 'darwin').map(shortcut => <div key={shortcut.kind} className="settings-tile settings-shortcut-row">
+                    <div className="settings-shortcut-copy"><h3>{shortcut.title}</h3><p>{shortcut.description}</p></div>
+                    <div className="settings-shortcut-controls">
+                      <button type="button" className="settings-shortcut-recorder" data-listening={captureTarget === shortcut.kind}
+                        aria-label={`Record ${shortcut.title.toLowerCase()} shortcut`}
+                        disabled={!hotkeyLoaded || hotkeySaving || (captureTarget !== null && captureTarget !== shortcut.kind) || captureStarting}
+                        onClick={() => { if (!captureTarget) void beginShortcutCapture(shortcut.kind); }}>
+                        <span className="settings-shortcut-keys">
+                          {captureTarget === shortcut.kind && captureKeys.length === 0 ? <span>{captureStarting ? 'Preparing…' : 'Press keys…'}</span>
+                            : (captureTarget === shortcut.kind ? captureKeys.map(key => recordingHotkeyLabel(key)) : (shortcut.kind === 'glassHotkey' && shortcut.value === DEFAULT_GLASS_HOTKEY ? ['Fn', appShortcut?.legacyVoiceName ? 'Fn (hold)' : 'Fn'] : recordingHotkeyParts(shortcut.value)).map(key => shortcut.kind === 'lockHotkey' && normalizeRecordingHotkey(shortcut.value) === 'function+controlleft' && key === 'Left Control' ? 'Control' : shortcut.kind === 'glassHotkey' && normalizeRecordingHotkey(shortcut.value) === 'function+altleft' && key === 'Left Option' ? 'Option' : key)).map((key, index) => <kbd key={index}>{key}</kbd>)}
+                        </span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6L16 3ZM13 6l5 5" /></svg>
+                      </button>
+                      <button type="button" className="settings-text-button" disabled={!hotkeyLoaded || hotkeySaving || captureTarget !== null || (shortcut.kind === 'glassHotkey' ? shortcut.value === shortcut.fallback : normalizeRecordingHotkey(shortcut.value) === normalizeRecordingHotkey(shortcut.fallback))}
+                        onClick={() => { void changeRecordingHotkey(shortcut.fallback, shortcut.kind); }}>Reset</button>
+                    </div>
+                  </div>)}
+                  {(captureTarget || hotkeySaving) && <p className="settings-help" role="status">{captureTarget ? 'Press and release your shortcut. Escape cancels.' : 'Saving shortcut…'}</p>}
+                  {captureTarget && <button type="button" className="settings-text-button" onClick={() => { void window.electronAPI.interface.endHotkeyCapture(); }}>Cancel</button>}
+                  {hotkeyError && <p className="settings-error" role="alert">{hotkeyError}</p>}
+                </section>
+                {window.electronAPI.platform === 'darwin' && <section className="settings-tile" aria-labelledby="shortcut-app-title" aria-busy={appShortcutBusy}>
+                  <label id="shortcut-app-title" className="settings-tile__title" htmlFor="shortcut-app">{glassHotkey === DEFAULT_GLASS_HOTKEY ? 'Open with Fn+Fn' : 'Shortcut app'}</label>
+                  <p className="settings-help">Choose Glass for voice, or open another app.</p>
+                  <AppShortcutPicker state={appShortcut} labelId="shortcut-app-title"
+                    disabled={appShortcutBusy || captureTarget !== null || hotkeySaving}
+                    onChange={target => void selectAppShortcut(target)} />
+                  {appShortcutBusy && <p className="settings-help" role="status">Saving…</p>}
+                  {appShortcutError && <p role="alert" className="settings-error">{appShortcutError}</p>}
+                </section>}
+              </SettingsGroup>
+              <SettingsGroup title="Recording">
+                <section className="settings-tile settings-tile--wide" aria-labelledby="settings-input-title">
+                  <h3 id="settings-input-title">Microphone</h3>
+                  <p className="settings-help">Choose where Memo listens.</p>
+                  <label className="settings-sr-only" htmlFor="microphone-input">Mic input</label>
+                  <select id="microphone-input" value={microphoneValue} disabled={!microphoneState || microphoneSelecting}
+                    onChange={event => void selectMicrophone(event.target.value)}>
+                    {microphoneState?.selectedDeviceName && selectedMicrophoneIndex < 0 && (
+                      <option value="unavailable" disabled>{microphoneState.selectedDeviceName} — Unavailable</option>
+                    )}
+                    <option value="system-default">{microphoneState?.defaultDeviceName ? `System Default — ${microphoneState.defaultDeviceName}` : 'System Default'}</option>
+                    {microphoneState?.devices.map((device, index) => <option key={device.name} value={`device-${index}`}>{device.name}</option>)}
+                  </select>
+                  {microphoneError && <p role="alert" className="settings-error">{microphoneError}</p>}
+                </section>
+
+                <ToggleTile title="Hands free" checked={handsFreeMode} disabled={dictationSettingBusy}
+                  description={`Speak to record. Pause to transcribe. The ${recordingHotkeyLabel(recordingHotkey)} key still works.`}
+                  onChange={enabled => void changeDictationSetting(window.electronAPI.interface.setHandsFreeMode, enabled)} />
+                <ToggleTile title="Dictation sounds" checked={dictationSounds}
+                  description="Play a short sound when recording starts and stops. Silent in Hands free."
+                  onChange={async enabled => { setDictationSounds(enabled); await window.electronAPI.interface.setDictationSounds(enabled); }} />
                 {window.electronAPI.platform === 'win32' && <section className="settings-tile settings-tile--wide" aria-label="Speech model">
                   <h3>Speech model</h3>
                   <p className="settings-help">Compare local models. Nemotron recognizes speech while you talk and falls back to Whisper Base if it fails.</p>
@@ -585,37 +723,43 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   {latestLatency && <p className="settings-help" role="status">Last dictation: {(latestLatency.releaseToTextMs / 1000).toFixed(2)} s from release to text · {latestLatency.backend}{latestLatency.fallbackUsed ? ' · Whisper Base fallback used' : ''}</p>}
                   {speechModelError && <p className="settings-error" role="alert">{speechModelError}</p>}
                 </section>}
-                <section className="settings-tile settings-tile--wide" aria-labelledby="settings-input-title">
-                  <h3 id="settings-input-title" className="settings-sr-only">Microphone</h3>
-                  <p className="settings-help">Choose where Memo listens.</p>
-                  <label className="settings-sr-only" htmlFor="microphone-input">Mic input</label>
-                  <select id="microphone-input" value={microphoneValue} disabled={!microphoneState || microphoneSelecting}
-                    onChange={event => void selectMicrophone(event.target.value)}>
-                    {microphoneState?.selectedDeviceName && selectedMicrophoneIndex < 0 && (
-                      <option value="unavailable" disabled>{microphoneState.selectedDeviceName} — Unavailable</option>
-                    )}
-                    <option value="system-default">{microphoneState?.defaultDeviceName ? `System Default — ${microphoneState.defaultDeviceName}` : 'System Default'}</option>
-                    {microphoneState?.devices.map((device, index) => <option key={device.name} value={`device-${index}`}>{device.name}</option>)}
-                  </select>
-                  {microphoneError && <p role="alert" className="settings-error">{microphoneError}</p>}
-                </section>
-
+                <ToggleTile title="Save dictation audio" checked={saveAudio} description="Keep recordings alongside your transcriptions."
+                  onChange={async enabled => { setSaveAudio(enabled); await window.electronAPI.interface.setSaveAudio(enabled); }} />
                 {dictationSettingError && <p role="alert" className="settings-error">{dictationSettingError}</p>}
-                <ToggleTile title="Hands free" checked={handsFreeMode} disabled={dictationSettingBusy}
-                  description={`Speak to record. Pause to transcribe. The ${recordingHotkeyLabel(recordingHotkey)} key still works.`}
-                  onChange={enabled => void changeDictationSetting(window.electronAPI.interface.setHandsFreeMode, enabled)} />
-                <ToggleTile title="Dictation sounds" checked={dictationSounds}
-                  description="Play a short sound when recording starts and stops. Silent in Hands free."
-                  onChange={async enabled => { setDictationSounds(enabled); await window.electronAPI.interface.setDictationSounds(enabled); }} />
-                <ToggleTile title="Send immediately" checked={sendImmediately === true} disabled={sendImmediately === null || dictationSettingBusy}
-                  description="Paste each dictation and press Return automatically. This can send messages."
-                  onChange={enabled => void changeDictationSetting(window.electronAPI.interface.setSendImmediately, enabled)} />
-                <ToggleTile title='Say “ENTER” to submit' checked={sayEnterToPressEnter} disabled={dictationSettingBusy}
-                  description='End dictation with “enter” to paste and press Return.'
-                  onChange={enabled => void changeDictationSetting(window.electronAPI.interface.setSayEnterToPressEnter, enabled)} />
-              </div>
+              </SettingsGroup>
+              <SettingsGroup title="App & appearance">
+                <ToggleTile title="Start at login" checked={startAtLogin} description="Have Memo ready when you sign in to your computer."
+                  onChange={async enabled => { setStartAtLogin(enabled); await window.electronAPI.interface.setStartAtLogin(enabled); }} />
+                <section className="settings-tile" aria-labelledby="settings-accent-color-title">
+                  <div className="settings-tile__top">
+                    <h3 id="settings-accent-color-title">Accent color</h3>
+                    <input type="color" className="settings-color-dot" aria-label="Custom accent color" title="Choose a custom accent color"
+                      value={primary} onChange={event => setPrimary(event.target.value)} />
+                  </div>
+                  <p className="settings-help">Choose a soft accent, or use the dot for a custom shade.</p>
+                  <label className="settings-sr-only" htmlFor="settings-hue">Accent color hue</label>
+                  <input id="settings-hue" className="settings-hue" type="range" min="0" max="360" value={colorBarHue}
+                    style={{ background: ACCENT_HUE_GRADIENT }}
+                    aria-valuetext={`${colorBarHue} degrees, ${primary}`}
+                    onChange={event => { const hue = Number(event.target.value); setColorBarHue(hue); setPrimary(accentColorAtHue(hue)); }} />
+                  <div className="settings-color-controls">
+                    <div className="settings-color-presets" role="group" aria-label="Accent color presets">
+                      {ACCENT_PRESETS.map(preset => <button key={preset.name} type="button" className="settings-color-preset"
+                        aria-label={`${preset.name} accent`} title={preset.name} aria-pressed={primary === preset.color}
+                        style={{ background: preset.color }} onClick={() => setPrimary(preset.color)} />)}
+                    </div>
+                    <label className="settings-sr-only" htmlFor="settings-accent-hex">Accent color hex value</label>
+                    <input id="settings-accent-hex" type="text" className="settings-color-value" value={accentHexDraft}
+                      spellCheck={false} autoComplete="off" maxLength={7} onChange={event => setAccentHexDraft(event.target.value)}
+                      onBlur={applyAccentHex} onKeyDown={event => {
+                        if (event.key === 'Enter') { event.preventDefault(); applyAccentHex(); }
+                        if (event.key === 'Escape') { event.stopPropagation(); setAccentHexDraft(primary.toUpperCase()); }
+                      }} />
+                  </div>
+                </section>
+              </SettingsGroup>
             </section>
-            <section id="settings-panel-writing" className="settings-panel" aria-label="Writing" hidden={activeSection !== 'writing'}>
+            <section id="settings-panel-writing" className="settings-panel settings-stack" aria-label="Writing" hidden={activeSection !== 'writing'}>
               <div className="settings-grid">
                 <section className="settings-tile settings-tile--wide" aria-labelledby="settings-vocab-title">
                   <div className="settings-tile__top">
@@ -637,9 +781,11 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       onClick={() => void removeVocabWord(word)} aria-label={`Remove ${word}`} title={`Remove ${word}`}>{word}<span aria-hidden="true">×</span></button>)}
                   </div>
                 </section>
+              </div>
+              <SettingsGroup title="Text cleanup">
                 <section className="settings-tile settings-tile--wide" aria-labelledby="settings-groq-title" aria-busy={groqBusy}>
                   <div className="settings-tile__top">
-                    <h3 id="settings-groq-title">Groq</h3>
+                    <h3 id="settings-groq-title">Groq API key</h3>
                     <span className="settings-badge">{groqKeySaved ? 'Key saved' : 'Optional'}</span>
                   </div>
                   <p className="settings-help">Add your own API key to enable Groq cleanup.</p>
@@ -668,17 +814,19 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   checked={experimentalEmailFormatting} disabled={!groqCleanupEnabled || dictationSettingBusy} requires="Groq cleanup"
                   description="Use Groq cleanup to format dictation as email in Gmail and Safari."
                   onChange={enabled => void changeDictationSetting(window.electronAPI.interface.setExperimentalEmailFormatting, enabled)} />}
+              </SettingsGroup>
+              <SettingsGroup title="Sending">
+                <ToggleTile title="Send immediately" checked={sendImmediately === true} disabled={sendImmediately === null || dictationSettingBusy}
+                  description="Paste each dictation and press Return automatically. This can send messages."
+                  onChange={enabled => void changeDictationSetting(window.electronAPI.interface.setSendImmediately, enabled)} />
+                <ToggleTile title='Say “Enter” to submit' checked={sayEnterToPressEnter} disabled={dictationSettingBusy}
+                  description='End dictation with “enter” to paste and press Return.'
+                  onChange={enabled => void changeDictationSetting(window.electronAPI.interface.setSayEnterToPressEnter, enabled)} />
                 {dictationSettingError && <p role="alert" className="settings-error">{dictationSettingError}</p>}
-              </div>
+              </SettingsGroup>
             </section>
             <section id="settings-panel-snippets" className="settings-panel" aria-label="Snippets" hidden={activeSection !== 'snippets'}>
               <div className="settings-snippet-section">
-                <div className="settings-snippet-toolbar">
-                  <span className="settings-badge">{phraseReplacementRules.length} {phraseReplacementRules.length === 1 ? 'snippet' : 'snippets'}</span>
-                  <button type="button" className="settings-button settings-snippet-add" disabled={snippetBusy || !!snippetDraft}
-                    onClick={event => addPhraseRule(event.currentTarget)}>Add new</button>
-                </div>
-                <p className="settings-help">Replace a spoken phrase with your saved text.</p>
                 {snippetDraft && !phraseReplacementRules.some(rule => rule.id === snippetDraft.id) && snippetEditor}
                 <div className="settings-snippets" role="list" aria-label="Saved snippets">
                   {phraseReplacementRules.map(rule => <div key={rule.id} className="settings-snippet" role="listitem"
@@ -713,55 +861,7 @@ export const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 {snippetError && <p role="alert" className="settings-error">{snippetError}</p>}
               </div>
             </section>
-            <section id="settings-panel-general" className="settings-panel" aria-label="General" hidden={activeSection !== 'general'}>
-              <div className="settings-grid">
-                <section className="settings-tile" aria-labelledby="settings-accent-color-title">
-                  <div className="settings-tile__top"><span className="settings-color-dot" style={{ background: primary }} aria-hidden="true" /></div>
-                  <h3 id="settings-accent-color-title" className="settings-sr-only">Accent color</h3>
-                  <p className="settings-help">Choose your accent color.</p>
-                  <label className="settings-sr-only" htmlFor="settings-hue">Accent color hue</label>
-                  <input id="settings-hue" className="settings-hue" type="range" min="0" max="360" value={colorBarHue}
-                    aria-valuetext={`${colorBarHue} degrees, ${primary}`}
-                    onChange={event => { const hue = Number(event.target.value); setColorBarHue(hue); setPrimary(accentColorAtHue(hue, primary)); }} />
-                  <span className="settings-tile__state settings-color-value">{primary.toUpperCase()}</span>
-                </section>
-                <section className="settings-shortcuts" aria-label="Recording shortcuts" aria-busy={hotkeySaving}>
-                    {window.electronAPI.platform === 'win32' && <p className="settings-help">Choose a key or combination, such as Right Control or F8. Most Windows keyboards do not expose the Fn key to apps; F1–F12 are separate keys.</p>}
-                  {([
-                    { kind: 'hotkey', title: 'Push to talk', description: 'Hold to record. Release to transcribe.', value: recordingHotkey, fallback: DEFAULT_RECORDING_HOTKEY },
-                    { kind: 'lockHotkey', title: 'Recording lock', description: 'Press to start recording. Press again to stop.', value: lockHotkey, fallback: 'function+controlleft' },
-                  ] as const).map(shortcut => <div key={shortcut.kind} className="settings-shortcut-row">
-                    <div className="settings-shortcut-copy"><h3>{shortcut.title}</h3><p>{shortcut.description}</p></div>
-                    <div className="settings-shortcut-controls">
-                      <button type="button" className="settings-shortcut-recorder" data-listening={captureTarget === shortcut.kind}
-                        aria-label={`Record ${shortcut.title.toLowerCase()} shortcut`}
-                        disabled={!hotkeyLoaded || hotkeySaving || (captureTarget !== null && captureTarget !== shortcut.kind) || captureStarting}
-                        onClick={() => { if (!captureTarget) void beginShortcutCapture(shortcut.kind); }}>
-                        <span className="settings-shortcut-keys">
-                          {captureTarget === shortcut.kind && captureKeys.length === 0 ? <span>{captureStarting ? 'Preparing…' : 'Press keys…'}</span>
-                            : (captureTarget === shortcut.kind ? captureKeys.map(key => recordingHotkeyLabel(key)) : recordingHotkeyParts(shortcut.value).map(key => shortcut.kind === 'lockHotkey' && normalizeRecordingHotkey(shortcut.value) === 'function+controlleft' && key === 'Left Control' ? 'Control' : key)).map((key, index) => <kbd key={index}>{key}</kbd>)}
-                        </span>
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6L16 3ZM13 6l5 5" /></svg>
-                      </button>
-                      <button type="button" className="settings-text-button" disabled={!hotkeyLoaded || hotkeySaving || captureTarget !== null || normalizeRecordingHotkey(shortcut.value) === normalizeRecordingHotkey(shortcut.fallback)}
-                        onClick={() => { void changeRecordingHotkey(shortcut.fallback, shortcut.kind); }}>Reset</button>
-                    </div>
-                  </div>)}
-                  {(captureTarget || hotkeySaving) && <p className="settings-help" role="status">{captureTarget ? 'Press and release your shortcut. Escape cancels.' : 'Saving shortcut…'}</p>}
-                  {captureTarget && <button type="button" className="settings-text-button" onClick={() => { void window.electronAPI.interface.endHotkeyCapture(); }}>Cancel</button>}
-                  {hotkeyError && <p className="settings-error" role="alert">{hotkeyError}</p>}
-                </section>
-                <ToggleTile title="Start at login" checked={startAtLogin} description="Have Memo ready when you open your Mac."
-                  onChange={async enabled => { setStartAtLogin(enabled); await window.electronAPI.interface.setStartAtLogin(enabled); }} />
-                <div className="settings-audio-tile">
-                  <ToggleTile title="Save dictation audio" checked={saveAudio} description="Keep recordings alongside your transcriptions."
-                    onChange={async enabled => { setSaveAudio(enabled); await window.electronAPI.interface.setSaveAudio(enabled); }} />
-                  <button type="button" className="settings-folder" aria-label="Open audio folder" title="Open audio folder"
-                    onClick={() => { void window.electronAPI.audio.openFolder(); }}><FolderIcon /><span>Open folder</span></button>
-                </div>
-              </div>
-            </section>
-            <footer className="settings-footer">{activeSection === 'snippets' ? 'Snippet edits save when you select Save.' : 'Changes save automatically.'}</footer>
+            {activeSection !== 'home' && activeSection !== 'activity' && <footer className="settings-footer">{activeSection === 'snippets' ? 'Snippet edits save when you select Save.' : activeSection === 'writing' ? 'Settings save automatically. Use Save to add an API key.' : 'Changes save automatically.'}</footer>}
           </main>
         </div>
     </div>

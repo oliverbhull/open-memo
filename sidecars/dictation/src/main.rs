@@ -30,6 +30,7 @@ static NEXT_RECORDING_ID: AtomicU64 = AtomicU64::new(1);
 extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
+    fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
 }
 
 /// When stdout is a pipe (Electron), Rust uses a block buffer — lines can sit until the buffer fills.
@@ -69,6 +70,59 @@ fn input_monitoring_authorized(_request: bool) -> bool {
 fn require_input_monitoring() -> Result<(), Box<dyn std::error::Error>> {
     println_ui_flush!("HOTKEY_READY");
     Ok(())
+}
+
+/// Fn/Globe's macOS flags events can be duplicated or accompanied by system
+/// keys during a quick double tap. Read its physical HID state independently,
+/// preserving every sampled edge while recording/model work happens elsewhere.
+fn listen_shortcut_keys(mut callback: impl FnMut(Key, bool, Instant) + Send + 'static) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel::<Result<(Key, bool, Instant), String>>();
+    let stopped = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "macos")]
+    {
+        let tx = tx.clone(); let stopped = stopped.clone();
+        std::thread::spawn(move || {
+            let keys = [(Key::Function, 0x3f), (Key::ControlLeft, 0x3b), (Key::ControlRight, 0x3e),
+                (Key::Alt, 0x3a), (Key::AltGr, 0x3d), (Key::ShiftLeft, 0x38), (Key::ShiftRight, 0x3c),
+                (Key::MetaLeft, 0x37), (Key::MetaRight, 0x36)];
+            let mut previous = keys.map(|(_, code)| unsafe { CGEventSourceKeyState(1, code) });
+            while !stopped.load(Ordering::Acquire) {
+                for (index, (key, code)) in keys.iter().enumerate() {
+                    let down = unsafe { CGEventSourceKeyState(1, *code) };
+                    if down != previous[index] {
+                        previous[index] = down;
+                        if tx.send(Ok((*key, down, Instant::now()))).is_err() { return; }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+    }
+    std::thread::spawn(move || {
+        let events = tx.clone();
+        let result = listen(move |event: Event| {
+            let (key, down) = match event.event_type {
+                EventType::KeyPress(key) => (key, true),
+                EventType::KeyRelease(key) => (key, false),
+                _ => return,
+            };
+            #[cfg(target_os = "macos")]
+            if matches!(key, Key::Function | Key::ControlLeft | Key::ControlRight | Key::Alt | Key::AltGr
+                | Key::ShiftLeft | Key::ShiftRight | Key::MetaLeft | Key::MetaRight) { return; }
+            // Modifier authority is physical HID, so synthetic paste chords
+            // cannot disarm a simultaneous Fn gesture.
+            let _ = events.send(Ok((key, down, Instant::now())));
+        });
+        if let Err(error) = result { let _ = tx.send(Err(format!("{:?}", error))); }
+    });
+    for event in rx {
+        match event {
+            Ok((key, down, at)) => callback(key, down, at),
+            Err(error) => { stopped.store(true, Ordering::Release); return Err(error); }
+        }
+    }
+    stopped.store(true, Ordering::Release);
+    Err("Keyboard monitor closed".into())
 }
 
 /// Minimum interval between `AUDIO_LEVELS:` lines (ms). `0` = no throttle (emit every callback / decoded frame).
@@ -372,6 +426,7 @@ fn audio_levels_interleaved_u16(data: &[u16], ch: usize, sample_rate: u32) -> Ve
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TriggerSource {
     Manual,
+    Glass,
     Vad,
     Lock,
 }
@@ -381,6 +436,9 @@ enum KeyEvent {
     StartRecording(TriggerSource),
     StopRecording(TriggerSource),
     ToggleLock,
+    CancelGlass,
+    CancelTap,
+    OpenApp,
 }
 
 fn start_worker_live_feeder(
@@ -561,9 +619,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut listener = ShortcutListener::new(trigger_keys.clone());
     listener.set_shortcuts(trigger_keys, lock_keys);
+    if let Ok(shortcut) = std::env::var("MEMO_GLASS_HOTKEY") { listener.configure_glass(&shortcut); }
+    listener.enable_glass(std::env::var("MEMO_GLASS_VOICE").as_deref() == Ok("1"));
+    listener.set_launch_app(std::env::var("MEMO_SHORTCUT_ACTION").as_deref() == Ok("open-app"));
     let shortcut_listener = Arc::new(Mutex::new(listener));
     let capture_mode = Arc::new(AtomicBool::new(false));
     require_input_monitoring()?;
+
+    if args.iter().any(|arg| arg == "--trace-shortcuts") {
+        // Read-only diagnostics: no microphone, model, dictation, or app routing.
+        println_ui_flush!("Shortcut trace ready (no microphone or app actions)");
+        println_ui_flush!("Fn backend: physical HID (1 ms sampling)");
+        listen_shortcut_keys(move |key, down, at| {
+            let mut listener = shortcut_listener.lock().unwrap();
+            let before = listener.diagnostic();
+            let action = listener.event_at(key, down, false, at);
+            println_ui_flush!("HOTKEY_STATE:{}", json!({
+                "event": if key == Key::Function { if down { "fn-down" } else { "fn-up" } } else if down { "other-key-down" } else { "other-key-up" },
+                "keyClass": if matches!(key, Key::Unknown(_)) { "unsupported-system-key" } else if key == Key::Function { "fn" } else { "supported-key" },
+                "before": before, "after": listener.diagnostic(), "action": format!("{:?}", action)
+            }));
+        }).map_err(|error| format!("Shortcut trace failed: {:?}", error))?;
+        return Ok(());
+    }
 
     // Resolve input device and stream config BEFORE creating the STT engine so input_sample_rate matches
     // the actual hardware (critical for Bluetooth / AirPods HFP at 8–16 kHz vs built-in at 48 kHz).
@@ -653,6 +731,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let performance_history_clone = performance_history.clone();
 
     let (tx, rx) = mpsc::channel::<KeyEvent>();
+    let (mic_commands, mic_requests) = mpsc::channel::<(String, bool)>();
+    let glass_paused = Arc::new(AtomicBool::new(false));
+    let stream_paused = glass_paused.clone();
+    let glass_capture = Arc::new(Mutex::new(String::new()));
 
     let hands_free_mode = std::env::var("MEMO_HANDS_FREE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -817,8 +899,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                     let _ = stream_ready_tx.send(Ok(()));
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(3600));
+                    for (request_id, paused) in mic_requests {
+                        let succeeded = if paused { stream.pause().is_ok() } else { stream.play().is_ok() };
+                        if succeeded {
+                            stream_paused.store(paused, Ordering::Release);
+                            println_ui_flush!("MIC_GLASS:{}", json!({"requestId": request_id, "paused": paused}));
+                        } else { println_ui_flush!("MIC_GLASS_ERROR:{}", request_id); }
                     }
                 }
                 Err(error) => {
@@ -906,16 +992,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let is_locked_listener = is_locked.clone();
         let tx_keyboard = tx.clone();
         std::thread::spawn(move || {
-            let listener_result = listen(move |event: Event| {
-                let (key, down) = match event.event_type {
-                    EventType::KeyPress(key) => (key, true),
-                    EventType::KeyRelease(key) => (key, false),
-                    _ => return,
-                };
-                let action = listener_keyboard.lock().unwrap().event(key, down, is_locked_listener.load(Ordering::Acquire));
+            let listener_result = listen_shortcut_keys(move |key, down, at| {
+                let mut listener = listener_keyboard.lock().unwrap();
+                let before = listener.diagnostic();
+                let action = listener.event_at(key, down, is_locked_listener.load(Ordering::Acquire), at);
+                if key == Key::Function || (before.contains("tap_armed=true") && !listener.diagnostic().contains("tap_armed=true")) {
+                    // No characters or dictated text: only shortcut state and decisions.
+                    println_ui_flush!("HOTKEY_STATE:{}", json!({ "event": if key == Key::Function { if down { "fn-down" } else { "fn-up" } } else { "other-key-down" },
+                        "before": before, "after": listener.diagnostic(), "action": format!("{:?}", action) }));
+                }
+                drop(listener);
                 match action {
                     Some(ShortcutAction::Start) => { let _ = tx_keyboard.send(KeyEvent::StartRecording(TriggerSource::Manual)); }
                     Some(ShortcutAction::Stop) => { let _ = tx_keyboard.send(KeyEvent::StopRecording(TriggerSource::Manual)); }
+                    Some(ShortcutAction::StartGlass) => { let _ = tx_keyboard.send(KeyEvent::StartRecording(TriggerSource::Glass)); }
+                    Some(ShortcutAction::OpenApp) => { let _ = tx_keyboard.send(KeyEvent::OpenApp); }
+                    Some(ShortcutAction::StopGlass) => { let _ = tx_keyboard.send(KeyEvent::StopRecording(TriggerSource::Glass)); }
+                    Some(ShortcutAction::CancelTap) => { let _ = tx_keyboard.send(KeyEvent::CancelTap); }
+                    Some(ShortcutAction::CancelGlass) => { let _ = tx_keyboard.send(KeyEvent::CancelGlass); }
                     Some(ShortcutAction::ToggleLock) => { let _ = tx_keyboard.send(KeyEvent::ToggleLock); }
                     Some(ShortcutAction::Capture { keys, complete }) => println_ui_flush!("HOTKEY_CAPTURE:{}", json!({"keys": keys, "complete": complete})),
                     Some(ShortcutAction::CancelCapture) => {
@@ -950,6 +1044,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             if let Ok(cmd) = line {
+                if let Some(value) = cmd.strip_prefix("MIC_GLASS:") {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(value) {
+                        if let (Some(id), Some(paused)) = (value["requestId"].as_str(), value["paused"].as_bool()) {
+                            let _ = mic_commands.send((id.to_string(), paused));
+                        }
+                    }
+                    continue;
+                }
                 if let Some(value) = cmd.strip_prefix("HOTKEY_CAPTURE:") {
                     let enabled = value == "1";
                     shortcut_commands.lock().unwrap().set_capture(enabled);
@@ -962,7 +1064,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let recording = config.get("recording").and_then(|v| v.as_str()).and_then(parse_shortcut);
                         let lock = config.get("lock").and_then(|v| v.as_str()).and_then(parse_shortcut);
                         if let (Some(recording), Some(lock)) = (recording, lock) {
-                            shortcut_commands.lock().unwrap().set_shortcuts(recording, lock);
+                            let mut listener = shortcut_commands.lock().unwrap();
+                            if let Some(glass) = config.get("glass").and_then(|v| v.as_str()) {
+                                if !listener.configure_glass(glass) { continue; }
+                            }
+                            listener.set_shortcuts(recording, lock);
                             println_ui_flush!("HOTKEY_CONFIGURED");
                         }
                     }
@@ -990,7 +1096,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     loop {
         match rx.recv() {
+            Ok(event @ (KeyEvent::CancelTap | KeyEvent::OpenApp)) => {
+                if matches!(event, KeyEvent::OpenApp) || *active_trigger_clone.lock().unwrap() == Some(TriggerSource::Manual) {
+                    is_recording_clone.store(false, Ordering::Release);
+                    *active_trigger_clone.lock().unwrap() = None;
+                    segmenter_active_clone.store(false, Ordering::Release);
+                    if !use_continuous_input { recording_stream_clone.lock().unwrap().take(); }
+                    stop_worker_live_feeder(&worker_feeder_active, &worker_feeder_handle);
+                    audio_buffer_clone.lock().unwrap().clear();
+                    engine_clone.lock().unwrap().abort_live_stream();
+                    println_ui_flush!("⏹️  Stopped");
+                }
+                if matches!(event, KeyEvent::OpenApp) { println_ui_flush!("APP_SHORTCUT"); }
+            }
+            Ok(KeyEvent::CancelGlass) => {
+                if *active_trigger_clone.lock().unwrap() == Some(TriggerSource::Glass) {
+                    is_recording_clone.store(false, Ordering::Release);
+                    *active_trigger_clone.lock().unwrap() = None;
+                    stop_worker_live_feeder(&worker_feeder_active, &worker_feeder_handle);
+                    audio_buffer_clone.lock().unwrap().clear();
+                    engine_clone.lock().unwrap().abort_live_stream();
+                    println_ui_flush!("GLASS_CANCELLED");
+                    println_ui_flush!("⏹️  Stopped");
+                }
+            }
             Ok(KeyEvent::StartRecording(source)) => {
+                if glass_paused.load(Ordering::Acquire) {
+                    println_ui_flush!("GLASS_INTERRUPT");
+                    let deadline = Instant::now() + std::time::Duration::from_secs(6);
+                    while glass_paused.load(Ordering::Acquire) && Instant::now() < deadline { std::thread::sleep(std::time::Duration::from_millis(10)); }
+                    if glass_paused.load(Ordering::Acquire) || !shortcut_listener.lock().unwrap().held() { continue; }
+                }
+                if source == TriggerSource::Glass {
+                    // Fn can arrive before Option. Promote that in-flight capture
+                    // without dropping its audio or leaving a Manual stop pending.
+                    let mut active = active_trigger_clone.lock().unwrap();
+                    let promoting = *active == Some(TriggerSource::Manual)
+                        && is_recording_clone.load(Ordering::Acquire);
+                    if active.is_some() && !promoting { continue; }
+                    let id = format!("glass-{}-{}", std::process::id(), NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed));
+                    *glass_capture.lock().unwrap() = id.clone();
+                    if promoting { *active = Some(TriggerSource::Glass); }
+                    println_ui_flush!("GLASS_CAPTURE:{}", id);
+                    if promoting { continue; }
+                }
                 if is_recording_clone
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
@@ -1231,6 +1380,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let released_at = Instant::now();
                     let recording_id = format!("{}-{}", std::process::id(), NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed));
+                    let glass_capture_id = if source == TriggerSource::Glass { glass_capture.lock().unwrap().clone() } else { String::new() };
                     *active_trigger_clone.lock().unwrap() = None;
                     segmenter_active_clone.store(false, Ordering::Release);
 
@@ -1247,6 +1397,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     if samples.is_empty() {
                         engine_clone.lock().unwrap().abort_live_stream();
+                        if !glass_capture_id.is_empty() { println_ui_flush!("GLASS_EMPTY:{}", glass_capture_id); }
                     }
 
                     let streaming_boundary = if streaming_enabled {
@@ -1355,6 +1506,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     };
 
                                     if text.trim().is_empty() {
+                                        if !glass_capture_id.is_empty() { println_ui_flush!("GLASS_EMPTY:{}", glass_capture_id); }
                                         println!("📝 (no speech detected)");
                                         println!(
                                             "⏱️  Transcription: {:.2}ms ({:.2}x realtime)",
@@ -1378,7 +1530,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             "rawTranscript": text,
                                             "processedText": processed_text,
                                             "wasProcessedByLLM": false,
-                                            "context": { "dictationTiming": {
+                                            "context": { "glassCaptureId": glass_capture_id, "dictationTiming": {
                                                 "recordingId": recording_id,
                                                 "backend": eng.name(),
                                                 "releaseToFinalMs": released_at.elapsed().as_secs_f64() * 1000.0,

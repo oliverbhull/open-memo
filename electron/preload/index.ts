@@ -38,6 +38,14 @@ const errorHandler = (_event: Electron.IpcRendererEvent, error: MemoSttError) =>
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
 const electronAPI = {
+  appShortcut: {
+    getStatus: () => ipcRenderer.invoke('app-shortcut:get'),
+    select: (applicationPath: string | null) => ipcRenderer.invoke('app-shortcut:select', applicationPath),
+  },
+  voiceAssistant: {
+    getStatus: () => ipcRenderer.invoke('voice-assistant:get'),
+    select: (id: string | null) => ipcRenderer.invoke('voice-assistant:select', id),
+  },
   platform: process.platform,
   onDictationLatency: (callback: (data: DictationLatency) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, data: DictationLatency) => callback(data);
@@ -198,6 +206,7 @@ const electronAPI = {
       asrModel: AsrModelId;
       hotkey: string;
       lockHotkey: string;
+      glassHotkey: string;
       sayEnterToPressEnter: boolean;
       sendImmediately: boolean;
       handsFreeMode: boolean;
@@ -234,6 +243,7 @@ const electronAPI = {
       return ipcRenderer.invoke('settings:setRecordingHotkey', hotkey);
     },
     setRecordingLockHotkey: (hotkey: string): Promise<string> => ipcRenderer.invoke('settings:setRecordingLockHotkey', hotkey),
+    setGlassHotkey: (hotkey: string): Promise<string> => ipcRenderer.invoke('settings:setGlassHotkey', hotkey),
     beginHotkeyCapture: (): Promise<void> => ipcRenderer.invoke('settings:beginHotkeyCapture'),
     endHotkeyCapture: (): Promise<void> => ipcRenderer.invoke('settings:endHotkeyCapture'),
     onHotkeyCapture: (callback: (capture: RecordingHotkeyCapture) => void) => {

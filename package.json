@@ -7,7 +7,7 @@
   "preload": "dist/preload.cjs",
   "type": "module",
   "scripts": {
-    "dev": "npm run build:conomo && npm run setup:pnc:edge && npm run build:dictation && npm run build:ts && concurrently \"npm run dev:renderer\" \"npm run dev:main\" \"npm run dev:preload\" \"wait-on http://localhost:5173 && NODE_ENV=development MEMO_PNC_ENGINE=edge electron .\"",
+    "dev": "node scripts/prepare-dev-speech.cjs && npm run setup:pnc:edge && npm run build:dictation && npm run build:ts && concurrently \"npm run dev:renderer\" \"npm run dev:main\" \"npm run dev:preload\" \"wait-on http://localhost:5173 && NODE_ENV=development MEMO_PNC_ENGINE=edge electron .\"",
     "setup:pnc:edge": "bash scripts/shell/setup-edge-punct-dev.sh",
     "test:cleanup": "node --test scripts/groq-service.test.cjs",
     "dev:renderer": "vite --config vite.config.ts",
