@@ -1,4 +1,5 @@
-const test = require('node:test');
+// Local voice connections require Unix sockets and POSIX ownership/permissions.
+const test = process.platform === 'win32' ? require('node:test').skip : require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

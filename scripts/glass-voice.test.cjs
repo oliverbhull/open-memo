@@ -1,4 +1,5 @@
-const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const os=require('node:os');const path=require('node:path');const net=require('node:net');const crypto=require('node:crypto');const Module=require('node:module');
+// Local voice connections require Unix sockets and POSIX ownership/permissions.
+const test=process.platform==='win32'?require('node:test').skip:require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const os=require('node:os');const path=require('node:path');const net=require('node:net');const crypto=require('node:crypto');const Module=require('node:module');
 const source=require('esbuild').buildSync({entryPoints:['electron/main/services/GlassVoiceService.ts'],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text;
 const loaded=new Module(__filename,module);loaded._compile(source,__filename);const {GlassVoiceService}=loaded.exports;
 const until=async fn=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}assert.fail('Fixture did not settle');};
