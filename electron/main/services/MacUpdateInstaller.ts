@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { prepareModelAssets } from './ModelAssets';
 
 const execFileAsync = promisify(execFile);
+const LEGACY_UPDATE_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 
 export interface PreparedMacUpdate {
   install(): void | Promise<void>;
@@ -14,7 +15,7 @@ export interface PreparedMacUpdate {
 }
 
 export interface MacUpdateInstallerLike {
-  prune?(): Promise<void>;
+  prune?(options?: { verifiedCurrentApp?: boolean }): Promise<void>;
   prepare(downloadedFile: string, expectedVersion: string): Promise<PreparedMacUpdate>;
 }
 
@@ -27,6 +28,11 @@ target_app="$3"
 backup_app="$4"
 work_root="$5"
 new_executable="$target_app/Contents/MacOS/Memo"
+
+# Transfer ownership before the app exits so startup cleanup can recognize a
+# helper that is still installing or rolling back after its parent has gone.
+printf '{"pid":%s}\\n' "$$" > "$work_root/helper-owner.json"
+/bin/mv "$work_root/helper-owner.json" "$work_root/owner.json"
 
 while /bin/kill -0 "$parent_pid" 2>/dev/null; do
   /bin/sleep 0.1
@@ -117,21 +123,62 @@ async function writableInstalledApp(runningApp: string, identity: Awaited<Return
 export class MacUpdateInstaller implements MacUpdateInstallerLike {
   constructor(private readonly runningApp = installedAppPath()) {}
 
-  async prune(): Promise<void> {
+  async prune({ verifiedCurrentApp = false }: { verifiedCurrentApp?: boolean } = {}): Promise<void> {
+    if (!app.isPackaged || process.platform !== 'darwin') return;
     const userData = app.getPath('userData');
     const directories = await fs.promises.readdir(userData, { withFileTypes: true });
+    let commands: string | undefined;
     for (const directory of directories) {
       if (!directory.isDirectory() || !directory.name.startsWith('prepared-update-')) continue;
       const root = path.join(userData, directory.name);
-      // A previous app is a rollback copy, owned by the install helper.
-      if (fs.existsSync(path.join(root, 'Previous Memo.app'))) continue;
+      // Never remove the app from which this process is actually running.
+      const canonicalRoot = await fs.promises.realpath(root);
+      const relativeApp = path.relative(canonicalRoot, await fs.promises.realpath(this.runningApp));
+      if (!relativeApp || (!relativeApp.startsWith('..') && !path.isAbsolute(relativeApp))) continue;
+      let deadOwner = false;
       try {
         const owner = JSON.parse(await fs.promises.readFile(path.join(root, 'owner.json'), 'utf8')) as { pid: number };
         if (!Number.isInteger(owner.pid) || owner.pid <= 0) continue;
-        try { process.kill(owner.pid, 0); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') await fs.promises.rm(root, { recursive: true, force: true });
+        try {
+          process.kill(owner.pid, 0);
+          continue;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+          // The owner is gone. Recent normal preparations can be discarded;
+          // legacy preparations and rollback copies need extra checks below.
+          deadOwner = true;
         }
-      } catch { /* Retain unrecognized or legacy preparations. */ }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+      }
+      const rollback = fs.existsSync(path.join(root, 'Previous Memo.app'));
+      if (rollback && !verifiedCurrentApp) continue;
+      if (!deadOwner || rollback) {
+        const stat = await fs.promises.stat(root);
+        if (Date.now() - stat.mtimeMs < LEGACY_UPDATE_MAX_AGE_MS) continue;
+        // Recognize the layout written by older released installers, rather
+        // than deleting arbitrary directories that happen to share a prefix.
+        const script = path.join(root, 'install-update.sh');
+        if (!(await fs.promises.lstat(script).catch(() => null))?.isFile()) continue;
+        const helper = await fs.promises.readFile(script, 'utf8');
+        if (!helper.includes('staged_app="$2"') || !helper.includes('target_app="$3"')) continue;
+        const staged = path.join(root, 'extracted', 'Memo.app');
+        if (!rollback && !fs.existsSync(path.join(staged, 'Contents', 'MacOS', 'Memo'))) continue;
+        // Older helpers have no owner file. A process command referencing the
+        // work directory still protects an active helper or staged app.
+        commands ??= (await execFileAsync('/bin/ps', ['-axo', 'command='])).stdout;
+        if (commands.includes(root) || commands.includes(canonicalRoot)) continue;
+        if (rollback) {
+          // Reclaim abandoned rollback copies only with a valid installed app
+          // to fall back to. A translocated/disk-image launch is insufficient.
+          const installed = await fs.promises.realpath(this.runningApp);
+          const candidates = ['/Applications/Memo.app', path.join(app.getPath('home'), 'Applications', 'Memo.app')];
+          if (!candidates.includes(installed)) continue;
+          await signingIdentity(installed);
+          await execFileAsync('/usr/bin/codesign', ['--verify', '--deep', '--strict', installed]);
+        }
+      }
+      await fs.promises.rm(root, { recursive: true, force: true });
     }
   }
 
