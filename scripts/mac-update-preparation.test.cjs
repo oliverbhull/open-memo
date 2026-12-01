@@ -111,7 +111,7 @@ test('development startup never prunes production-shaped storage', async t => {
 });
 
 test('active legacy helper, malformed owner, symlink and running staged app are preserved', async t => {
-  const f = fixture(t, undefined, { commands: root => `/bin/sh ${root}/prepared-update-active/install-update.sh` });
+  const f = fixture(t, undefined, { commands: root => `/bin/sh ${path.join(root, 'prepared-update-active', 'install-update.sh')}` });
   const active = legacy(f, 'active');
   const invalid = legacy(f, 'bad123');
   fs.writeFileSync(path.join(invalid, 'owner.json'), '{broken');
