@@ -119,6 +119,7 @@ docs/*
 !docs/experimental-email-formatting.md
 !docs/browser-context.md
 !docs/voice-assistants.md
+!docs/storage-cleanup.md
 !docs/faithful-dictation.md
 !docs/clean-v1/
 .env.example

@@ -59,6 +59,24 @@ test('starting Memo checks automatically and begins downloading without a dialog
   assert.equal(updater.autoDownload, true);
   assert.equal(messages.length, 0);
 });
+test('rollback cleanup waits for initial maintenance and requires the verified-worker path', async t => {
+  const calls = [];
+  let finish;
+  const { instance, updater } = service(undefined, {
+    prune: async options => {
+      calls.push(options?.verifiedCurrentApp === true ? 'verified' : 'startup');
+      if (!options) await new Promise(resolve => { finish = resolve; });
+    },
+  });
+  t.after(() => instance.stop());
+  updater.checkForUpdates = async () => null;
+  instance.start();
+  const maintenance = instance.pruneAfterModelVerification();
+  assert.deepEqual(calls, ['startup']);
+  finish();
+  await maintenance;
+  assert.deepEqual(calls, ['startup', 'verified']);
+});
 test('relaunch from a failed installation explains why the old version is open', async (t) => {
   const { instance, updater, messages } = service(undefined, undefined, 0, 'darwin', ['--memo-update-failed']);
   t.after(() => instance.stop());

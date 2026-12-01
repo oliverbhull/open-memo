@@ -89,6 +89,12 @@ export class AppUpdateService {
     this.intervalTimer = null;
   }
 
+  async pruneAfterModelVerification(): Promise<void> {
+    if (!app.isPackaged || process.platform !== 'darwin') return;
+    await this.cacheMaintenance;
+    await this.installer.prune?.({ verifiedCurrentApp: true });
+  }
+
   async checkManually(): Promise<void> {
     if (process.platform === 'win32') {
       await this.showMessage({ type: 'info', title: 'Memo Updates',

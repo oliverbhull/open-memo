@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { logger } from '../utils/logger';
-import { prepareModelAssets, resolveModelAssetPath } from './ModelAssets';
+import { prepareModelAssets, pruneObsoleteModelAssets, resolveModelAssetPath } from './ModelAssets';
 
 export const MODEL_PACK_NAMES = ['conomo', 'pnc'] as const;
 export type ModelPackName = typeof MODEL_PACK_NAMES[number];
@@ -163,7 +163,14 @@ export async function verifyBundledModelPacks(): Promise<void> {
 
 export async function removeLegacyBundledModelPacks(): Promise<void> {
   if (!app.isPackaged || !verifiedBundledPacks.has('conomo') || !verifiedBundledPacks.has('pnc')) return;
-  await Promise.all((['conomo', 'pnc'] as const).map(name =>
-    fs.promises.rm(path.join(packStoreRoot(), name), { recursive: true, force: true })));
-  logger.info('[ModelPackService] Removed legacy duplicate Conomo and punctuation packs');
+  const directories = await fs.promises.readdir(app.getPath('userData'), { withFileTypes: true });
+  const hasRollback = directories.some(entry => entry.isDirectory() && entry.name.startsWith('prepared-update-')
+    && fs.existsSync(path.join(app.getPath('userData'), entry.name, 'Previous Memo.app')));
+  // A retained previous release may still use the legacy pack layout.
+  if (!hasRollback && (await fs.promises.lstat(packStoreRoot()).catch(() => null))?.isDirectory()) {
+    await Promise.all((['conomo', 'pnc', 'cleanup'] as const).map(name =>
+      fs.promises.rm(path.join(packStoreRoot(), name), { recursive: true, force: true })));
+    logger.info('[ModelPackService] Removed legacy model packs, including retired cleanup downloads');
+  }
+  await pruneObsoleteModelAssets();
 }

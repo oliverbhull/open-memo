@@ -10,6 +10,14 @@ import { pipeline } from 'node:stream/promises';
 import type { IncomingMessage } from 'node:http';
 
 const execFileAsync = (command: string, args: string[], options: { timeout: number }) => promisify(execFile)(command, args, options);
+const STALE_ASSET_AGE_MS = 24 * 60 * 60 * 1_000;
+let assetMaintenance: Promise<unknown> = Promise.resolve();
+
+function serializeAssets<T>(operation: () => Promise<T>): Promise<T> {
+  const result = assetMaintenance.then(operation);
+  assetMaintenance = result.catch(() => {});
+  return result;
+}
 export const MODEL_ASSET_DIRECTORIES = { conomo: 'model', pnc: 'compiled' } as const;
 export type ModelAssetName = keyof typeof MODEL_ASSET_DIRECTORIES;
 interface Asset {
@@ -23,8 +31,12 @@ interface AssetContract { schemaVersion: 1; assets: Record<ModelAssetName, Asset
 
 function readContract(resources: string): AssetContract | null {
   const file = path.join(resources, 'model-assets.json');
-  if (!fs.existsSync(file)) return null; // Full installers remain self-contained.
-  const contract = JSON.parse(fs.readFileSync(file, 'utf8')) as AssetContract;
+  let contents: string;
+  try { contents = fs.readFileSync(file, 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; // Full installer.
+    throw error;
+  }
+  const contract = JSON.parse(contents) as AssetContract;
   if (contract.schemaVersion !== 1) throw new Error('Unsupported model assets contract');
   for (const name of Object.keys(MODEL_ASSET_DIRECTORIES) as ModelAssetName[]) {
     const asset = contract.assets?.[name];
@@ -103,6 +115,10 @@ function responseFor(url: URL, redirects = 5): Promise<IncomingMessage> {
 /** Called only after the staged app's signature has been verified. Old assets
  * stay in place for the running app and rollback; activation follows app version. */
 export async function prepareModelAssets(resources: string, sourceResources: string[] = []): Promise<void> {
+  return serializeAssets(() => prepareAssets(resources, sourceResources));
+}
+
+async function prepareAssets(resources: string, sourceResources: string[]): Promise<void> {
   const contract = readContract(resources);
   if (!contract) return;
   for (const name of Object.keys(MODEL_ASSET_DIRECTORIES) as ModelAssetName[]) {
@@ -147,4 +163,50 @@ export async function prepareModelAssets(resources: string, sourceResources: str
       await fs.promises.rm(staging, { recursive: true, force: true });
     }
   }
+}
+
+/** Run only after the packaged app's current workers have passed verification.
+ * Pending updates and rollback apps may need different versions of the assets. */
+export async function pruneObsoleteModelAssets(): Promise<void> {
+  if (!app.isPackaged || process.platform !== 'darwin') return;
+  return serializeAssets(async () => {
+    const userData = app.getPath('userData');
+    const protectedVersions = { conomo: new Set<string>(), pnc: new Set<string>() };
+    const resources = [process.resourcesPath];
+    for (const entry of await fs.promises.readdir(userData, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith('prepared-update-')) continue;
+      for (const relative of ['extracted/Memo.app', 'Previous Memo.app']) {
+        const candidate = path.join(userData, entry.name, relative, 'Contents', 'Resources');
+        try {
+          await fs.promises.stat(candidate);
+          resources.push(candidate);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+    }
+    // Parse every contract before deleting anything. An unreadable or invalid
+    // pending contract means we cannot safely decide which versions are unused.
+    for (const resource of resources) {
+      const contract = readContract(resource);
+      if (!contract) continue;
+      for (const name of Object.keys(MODEL_ASSET_DIRECTORIES) as ModelAssetName[]) {
+        protectedVersions[name].add(contract.assets[name].version);
+      }
+    }
+    const root = path.join(userData, 'model-assets');
+    if (!(await fs.promises.lstat(root).catch(() => null))?.isDirectory()) return;
+    for (const name of Object.keys(MODEL_ASSET_DIRECTORIES) as ModelAssetName[]) {
+      const directory = path.join(root, name);
+      if (!(await fs.promises.lstat(directory).catch(() => null))?.isDirectory()) continue;
+      for (const entry of await fs.promises.readdir(directory, { withFileTypes: true })) {
+        const version = /^([a-f0-9]{64})(?:\.staging-[a-zA-Z0-9]{6}(?:\.tar\.gz)?)?$/u.exec(entry.name)?.[1];
+        if (!version || (!entry.isDirectory() && !entry.isFile())) continue;
+        if (entry.name === version && protectedVersions[name].has(version)) continue;
+        const target = path.join(directory, entry.name);
+        if (Date.now() - (await fs.promises.lstat(target)).mtimeMs < STALE_ASSET_AGE_MS) continue;
+        await fs.promises.rm(target, { recursive: true, force: true });
+      }
+    }
+  });
 }
