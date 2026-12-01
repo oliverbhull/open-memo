@@ -10,4 +10,3 @@ export interface AppShortcutState {
   voiceAssistantId?: string;
 }
 export const GLASS_VOICE_TARGET = 'glass-voice';
-
