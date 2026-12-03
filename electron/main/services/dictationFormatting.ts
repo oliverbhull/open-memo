@@ -4,7 +4,8 @@ import { captureGroqCleanupConsent, cleanupWithGroq, type CleanupResult } from '
 import { applyPhraseReplacements } from './phraseReplacement';
 import type { Settings } from './SettingsService';
 import { formatDictationForPaste, normalizeTranscriptionText, stripLeadingDashSpace, stripTrailingEnter } from './textProcessing';
-import { applyVocabularySpelling } from './vocabularyProtection';
+import { formatSpokenNumbers } from './spokenNumbers';
+import { applyVocabularySpelling, vocabularyRanges } from './vocabularyProtection';
 
 /** Start destination detection before the delivery waits in the queue. */
 export function captureDictationCleanup(emailEnabled: boolean) {
@@ -52,7 +53,8 @@ export async function formatRecordedDictation(
       provenance = { ...metadata, asSpoken, cleanupInput, candidate: candidateText, selected: formatted ?? text };
     }
     const spelled = applyVocabularySpelling(formatted ?? await formatLocally(input), settings.vocabWords);
-    const signed = signEmail ? formatEmailLineBreaks(spelled, senderName) : spelled;
+    const numbered = formatSpokenNumbers(spelled, vocabularyRanges(spelled, settings.vocabWords));
+    const signed = signEmail ? formatEmailLineBreaks(numbered, senderName) : numbered;
     if (provenance?.status === 'accepted') provenance.selected = signed;
     return applyPhraseReplacements(signed, settings.phraseReplacements);
   });

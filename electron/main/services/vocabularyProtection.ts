@@ -45,7 +45,7 @@ function buildMatcher(vocabulary: string[]) {
 function replaceVocabularyMatches(
   text: string,
   vocabulary: string[],
-  replace: (term: string) => string,
+  replace: (term: string, start: number, end: number) => string,
 ): string {
   // Keep only the current dictionary; compare contents because settings can
   // return a fresh array on each request or mutate an existing one.
@@ -63,7 +63,7 @@ function replaceVocabularyMatches(
     const start = match.index!;
     const term = canonicalTerms.get(match[1]!.toLocaleLowerCase());
     if (start < offset || term === undefined) continue;
-    result += text.slice(offset, start) + replace(term);
+    result += text.slice(offset, start) + replace(term, start, start + match[1]!.length);
     offset = start + match[1]!.length;
   }
   return result + text.slice(offset);
@@ -72,6 +72,15 @@ function replaceVocabularyMatches(
 /** Keep the user's spelling for vocabulary already present in the transcript. */
 export function applyVocabularySpelling(text: string, vocabulary: string[]): string {
   return replaceVocabularyMatches(text, vocabulary, term => term);
+}
+
+export function vocabularyRanges(text: string, vocabulary: string[]): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  replaceVocabularyMatches(text, vocabulary, (term, start, end) => {
+    ranges.push({ start, end });
+    return term;
+  });
+  return ranges;
 }
 
 /** Hide recognized vocabulary from cleanup until every placeholder is verified. */
