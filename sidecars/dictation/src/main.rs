@@ -16,6 +16,10 @@ mod recording_hotkey;
 use recording_hotkey::{parse_shortcut, ShortcutListener, ShortcutAction};
 mod app_detection;
 mod audio_levels;
+#[cfg(target_os = "macos")]
+mod capture;
+#[cfg(target_os = "macos")]
+mod notch_geometry;
 use audio_levels::calculate_speech_audio_levels;
 mod parent_watchdog;
 mod transcription_engine;
@@ -431,6 +435,19 @@ enum TriggerSource {
     Lock,
 }
 
+// A callback commits its whole frame under the same lock used to enqueue
+// ambient boundaries. Release cannot take the buffer halfway through a frame.
+fn route_mic_frame(trigger: &Mutex<Option<TriggerSource>>, buffer: &Mutex<Vec<i16>>,
+                   samples: &[i16], _rate: u32) -> bool {
+    let owner = trigger.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    capture::submit(samples, _rate);
+    if owner.is_some() {
+        buffer.lock().unwrap().extend_from_slice(samples);
+    }
+    owner.is_some()
+}
+
 #[derive(Debug, Clone, Copy)]
 enum KeyEvent {
     StartRecording(TriggerSource),
@@ -572,6 +589,11 @@ fn calculate_rate_of_increase(history: &[(f32, f32)]) -> Option<f32> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if windows_commands::run()? { return Ok(()); }
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--notch-geometry") {
+        notch_geometry::print_insets();
+        return Ok(());
+    }
     parent_watchdog::start();
 
     // Permission probes intentionally exit before microphone/model startup so
@@ -777,7 +799,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let vad_buffer_for_stream = vad_buffer.clone();
         let vad_buffer_for_poll = vad_buffer.clone();
         let audio_buffer_vad = audio_buffer_clone.clone();
-        let is_recording_vad = is_recording_clone.clone();
+        let trigger_vad = active_trigger_clone.clone();
         let device_vad = device_clone.clone();
         let config_vad = config_clone.clone();
         let tx_vad = tx.clone();
@@ -801,12 +823,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 buf.pop_front();
                             }
                         }
+
                         let levels = calculate_speech_audio_levels(&mono_frame, sample_rate);
-                        if is_recording_vad.load(Ordering::Acquire) {
-                            audio_buffer_vad
-                                .lock()
-                                .unwrap()
-                                .extend_from_slice(&mono_frame);
+                        if route_mic_frame(&trigger_vad, &audio_buffer_vad, &mono_frame, sample_rate) {
                             let mut last_sent = last_audio_level_sent_clone.lock().unwrap();
                             if should_emit_audio_levels_throttled(
                                 &mut *last_sent,
@@ -832,12 +851,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 buf.pop_front();
                             }
                         }
+
                         let levels = calculate_speech_audio_levels(&mono_frame, sample_rate);
-                        if is_recording_vad.load(Ordering::Acquire) {
-                            audio_buffer_vad
-                                .lock()
-                                .unwrap()
-                                .extend_from_slice(&mono_frame);
+                        if route_mic_frame(&trigger_vad, &audio_buffer_vad, &mono_frame, sample_rate) {
                             let mut last_sent = last_audio_level_sent_clone.lock().unwrap();
                             if should_emit_audio_levels_throttled(
                                 &mut *last_sent,
@@ -863,12 +879,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 buf.pop_front();
                             }
                         }
+
                         let levels = calculate_speech_audio_levels(&mono_frame, sample_rate);
-                        if is_recording_vad.load(Ordering::Acquire) {
-                            audio_buffer_vad
-                                .lock()
-                                .unwrap()
-                                .extend_from_slice(&mono_frame);
+                        if route_mic_frame(&trigger_vad, &audio_buffer_vad, &mono_frame, sample_rate) {
                             let mut last_sent = last_audio_level_sent_clone.lock().unwrap();
                             if should_emit_audio_levels_throttled(
                                 &mut *last_sent,
@@ -1035,6 +1048,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Never wait for inference on the command reader. Foreground sessions
+    // retain ownership from key-down through the worker's final response.
+    let (capture_tx, capture_rx) = mpsc::sync_channel::<(String, String, Instant)>(4);
+    let capture_engine = engine.clone();
+    let recording = is_recording.clone();
+    std::thread::spawn(move || {
+        for (id, pcm, queued) in capture_rx {
+            let result = loop {
+                if queued.elapsed().as_secs() >= 120 {
+                    break None;
+                }
+                if let Ok(mut worker) = capture_engine.try_lock() {
+                    if !recording.load(Ordering::Acquire) {
+                        if let Some(result) = worker.try_capture(&pcm) {
+                            break result.ok();
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            println_ui_flush!("CAPTURE_RESULT:{}:{}", id, json!(result));
+        }
+    });
+
     // Spawn thread to read commands from stdin
     let engine_for_vocab = engine.clone();
     let shortcut_commands = shortcut_listener.clone();
@@ -1044,6 +1081,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             if let Ok(cmd) = line {
+                #[cfg(target_os = "macos")]
+                match cmd.as_str() {
+                    "CAPTURE_SAVE_AUDIO:0" => { capture::set_save(false); continue; }
+                    "CAPTURE_SAVE_AUDIO:1" => { capture::set_save(true); continue; }
+                    "CAPTURE_PREVIEWS:0" => { capture::set_previews(false); continue; }
+                    "CAPTURE_PREVIEWS:1" => { capture::set_previews(true); continue; }
+                    "CAPTURE_START:1:0" => { capture::start(true, false); continue; }
+                    "CAPTURE_START:0:1" => { capture::start(false, true); continue; }
+                    "CAPTURE_START:1:1" => { capture::start(true, true); continue; }
+                    "CAPTURE_STOP" | "CAPTURE_START:0:0" => { capture::stop(); continue; }
+                    _ => {}
+                }
+                if let Some(value) = cmd.strip_prefix("CAPTURE_AUDIO:") {
+                    if let Some((id, pcm)) = value.split_once(':') {
+                        if !id.is_empty() && id.len() <= 128
+                            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                            && (pcm.len() > 1_000_000 || capture_tx.try_send(
+                                (id.to_owned(), pcm.to_owned(), Instant::now())
+                            ).is_err())
+                        {
+                            println_ui_flush!("CAPTURE_RESULT:{}:null", id);
+                        }
+                    }
+                    continue;
+                }
                 if let Some(value) = cmd.strip_prefix("MIC_GLASS:") {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(value) {
                         if let (Some(id), Some(paused)) = (value["requestId"].as_str(), value["paused"].as_bool()) {
@@ -1094,12 +1156,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    #[cfg(target_os = "macos")]
+    let mut ticket = None;
     loop {
         match rx.recv() {
             Ok(event @ (KeyEvent::CancelTap | KeyEvent::OpenApp)) => {
                 if matches!(event, KeyEvent::OpenApp) || *active_trigger_clone.lock().unwrap() == Some(TriggerSource::Manual) {
                     is_recording_clone.store(false, Ordering::Release);
-                    *active_trigger_clone.lock().unwrap() = None;
+                    {
+                        let mut owner = active_trigger_clone.lock().unwrap();
+                        #[cfg(target_os = "macos")]
+                        {
+                            ticket = None;
+                            capture::end_manual();
+                        }
+                        *owner = None;
+                    }
                     segmenter_active_clone.store(false, Ordering::Release);
                     if !use_continuous_input { recording_stream_clone.lock().unwrap().take(); }
                     stop_worker_live_feeder(&worker_feeder_active, &worker_feeder_handle);
@@ -1112,7 +1184,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(KeyEvent::CancelGlass) => {
                 if *active_trigger_clone.lock().unwrap() == Some(TriggerSource::Glass) {
                     is_recording_clone.store(false, Ordering::Release);
-                    *active_trigger_clone.lock().unwrap() = None;
+                    {
+                        let mut owner = active_trigger_clone.lock().unwrap();
+                        #[cfg(target_os = "macos")]
+                        {
+                            ticket = None;
+                            capture::end_manual();
+                        }
+                        *owner = None;
+                    }
                     stop_worker_live_feeder(&worker_feeder_active, &worker_feeder_handle);
                     audio_buffer_clone.lock().unwrap().clear();
                     engine_clone.lock().unwrap().abort_live_stream();
@@ -1136,17 +1216,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if active.is_some() && !promoting { continue; }
                     let id = format!("glass-{}-{}", std::process::id(), NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed));
                     *glass_capture.lock().unwrap() = id.clone();
-                    if promoting { *active = Some(TriggerSource::Glass); }
+                    if promoting {
+                        #[cfg(target_os = "macos")]
+                        { ticket = None; }
+                        *active = Some(TriggerSource::Glass);
+                    }
+                    drop(active);
                     println_ui_flush!("GLASS_CAPTURE:{}", id);
                     if promoting { continue; }
                 }
+                let mut owner = active_trigger_clone.lock().unwrap();
                 if is_recording_clone
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
-                    *active_trigger_clone.lock().unwrap() = Some(source);
+                    {
+                        audio_buffer_clone.lock().unwrap().clear();
+                        #[cfg(target_os = "macos")]
+                        {
+                            ticket = if source == TriggerSource::Manual { capture::begin_manual() } else { None };
+                        }
+                        *owner = Some(source);
+                        drop(owner);
+                    }
                     println_ui_flush!("🎤 Recording...");
-                    audio_buffer_clone.lock().unwrap().clear();
                     if hands_free_mode && source == TriggerSource::Vad {
                         if let Some(preroll) = vad_preroll_buffer_clone.lock().unwrap().clone() {
                             let preroll_samples: Vec<i16> = {
@@ -1374,6 +1467,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
 
+                let mut owner = active_trigger_clone.lock().unwrap();
                 if is_recording_clone
                     .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
@@ -1381,7 +1475,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let released_at = Instant::now();
                     let recording_id = format!("{}-{}", std::process::id(), NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed));
                     let glass_capture_id = if source == TriggerSource::Glass { glass_capture.lock().unwrap().clone() } else { String::new() };
-                    *active_trigger_clone.lock().unwrap() = None;
+                    #[cfg(target_os = "macos")]
+                    let completed = ticket.take();
+                    {
+                        #[cfg(target_os = "macos")]
+                        capture::end_manual();
+                        *owner = None;
+                        drop(owner);
+                    }
                     segmenter_active_clone.store(false, Ordering::Release);
 
                     if !use_continuous_input {
@@ -1542,7 +1643,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 "windowTitle": window_title
                                             }
                                         });
-                                        println!("FINAL: {}", json_output);
+                                        println_ui_flush!("FINAL: {}", json_output);
+                                        drop(eng);
+                                        #[cfg(target_os = "macos")]
+                                        if let Some(ticket) = completed {
+                                            ticket.finish(recording_id, app_name, window_title, text.clone(), samples, sample_rate);
+                                        }
 
                                         let total_time = start_time.elapsed();
                                         println!("📝 {}", text);
@@ -1578,16 +1684,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if now_locked {
                     // Locking: ensure recording is on
                     println!("🔒 Locked - recording will continue until unlocked");
-                    *active_trigger_clone.lock().unwrap() = Some(TriggerSource::Lock);
-                    if !is_recording_clone.load(Ordering::Acquire) {
+                    if is_recording_clone.load(Ordering::Acquire) {
+                        let mut owner = active_trigger_clone.lock().unwrap();
+                        // Keep the original capture route. A VAD recording already
+                        // has ambient frames and cannot be reused as a whole.
+                        *owner = Some(TriggerSource::Lock);
+                    } else {
                         // Start recording if not already recording
                         // Manually trigger start recording logic
+                        let mut owner = active_trigger_clone.lock().unwrap();
                         if is_recording_clone
                             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                             .is_ok()
                         {
+                            {
+                                audio_buffer_clone.lock().unwrap().clear();
+                                #[cfg(target_os = "macos")]
+                                { ticket = capture::begin_manual(); }
+                                *owner = Some(TriggerSource::Lock);
+                                drop(owner);
+                            }
                             println_ui_flush!("🎤 Recording...");
-                            audio_buffer_clone.lock().unwrap().clear();
                             start_worker_live_feeder(
                                 engine_clone.clone(),
                                 audio_buffer_clone.clone(),
@@ -1805,6 +1922,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("🔓 Unlocked");
                     if is_recording_clone.load(Ordering::Acquire) {
                         // Manually trigger stop recording logic
+                        let mut owner = active_trigger_clone.lock().unwrap();
                         if is_recording_clone
                             .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
                             .is_ok()
@@ -1812,7 +1930,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let released_at = Instant::now();
                             let recording_id = format!("{}-{}", std::process::id(), NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed));
                             segmenter_active_clone.store(false, Ordering::Release);
-                            *active_trigger_clone.lock().unwrap() = None;
+                            #[cfg(target_os = "macos")]
+                            let completed = ticket.take();
+                            {
+                                #[cfg(target_os = "macos")]
+                                capture::end_manual();
+                                *owner = None;
+                                drop(owner);
+                            }
                             if !use_continuous_input {
                                 recording_stream_clone.lock().unwrap().take();
                             }
@@ -1987,7 +2112,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                         "windowTitle": window_title
                                                     }
                                                 });
-                                                println!("FINAL: {}", json_output);
+                                                println_ui_flush!("FINAL: {}", json_output);
+                                                drop(eng);
+                                                #[cfg(target_os = "macos")]
+                                                if let Some(ticket) = completed {
+                                                    ticket.finish(recording_id, app_name, window_title, text.clone(), samples, sample_rate);
+                                                }
 
                                                 let total_time = start_time.elapsed();
                                                 println!("📝 {}", text);

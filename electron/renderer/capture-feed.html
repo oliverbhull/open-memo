@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Capture history</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; overflow: hidden; background: transparent; font: 12px -apple-system, sans-serif; color: #fff; color-scheme: dark; user-select: none; }
+  main { height: 100vh; background: black; clip-path: inset(100%); }
+  section { display: flex; flex-direction: column; height: 100%; opacity: 0; }
+  input { height: 24px; margin: 7px 12px; padding: 0 8px; border-radius: 6px; background: #222; color: inherit; border: 1px solid #444; font: inherit; flex: none; }
+  aside, #error { color: #ffffff99; padding: 6px 14px; font-size: 11px; }
+  #area { position: relative; flex: 1; min-height: 0; }
+  #scroll { height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  article { margin: 0 14px; padding: 11px 0; }
+  #live { opacity: .7; overflow-anchor: none; }
+  #live p { user-select: none; cursor: default; }
+  #live:not(:empty) + #rows article:first-child, article + article { border-top: 1px solid #ffffff22; }
+  header { display: flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 500; color: #ffffff99; margin-bottom: 5px; }
+  header span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  svg, time { flex: none; }
+  time { margin-left: auto; }
+  p { margin: 0; user-select: text; cursor: text; white-space: pre-wrap; overflow-wrap: anywhere; }
+  mark { background: rgba(255,149,0,.45); color: inherit; }
+  button { font: 11px -apple-system,sans-serif; cursor: pointer; background: transparent; border: 0; color: inherit; }
+  #older { padding: 10px; }
+  #latest, #empty { position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; }
+  #latest { top: 10px; background: #323232; border: 1px solid #ffffff26; border-radius: 6px; padding: 3px 8px; }
+  #empty { top: 45%; font-size: 13px; font-weight: 500; }
+  #grip { height: 12px; margin: 0 16px; cursor: ns-resize; flex: none; display: grid; place-items: center; touch-action: none; }
+  #grip::after { content: ''; width: 36px; height: 3px; border-radius: 2px; background: #ffffff42; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <input hidden type="search" aria-label="Search history" placeholder="Search history" autocomplete="off" spellcheck="false">
+    <aside hidden></aside>
+    <div id="error" role="alert" hidden>Could not load captures.</div>
+    <div id="area">
+      <div id="scroll">
+        <div id="live"></div>
+        <div id="rows"></div>
+        <button hidden id="older">Load older captures</button>
+      </div>
+      <div id="empty" role="status">Loading captures…</div>
+      <button hidden id="latest"></button>
+    </div>
+    <div id="grip" title="Drag to resize history. Double-click to reset."></div>
+  </section>
+</main>
+</body>
+</html>

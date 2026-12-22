@@ -1,3 +1,6 @@
+import { ToggleTile } from './ToggleTile';
+import { McpSetup } from './McpSetup';
+import { CaptureControls, CapturePanel, useCaptureStatus } from './CapturePanel';
 import React, { useState, useEffect, useRef } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { hexToHsl, accentColorAtHue, normalizeAccentColor, ACCENT_HUE_GRADIENT } from '../utils/colorUtils';
@@ -21,27 +24,6 @@ interface SettingsProps {
   sidebarFooter?: React.ReactNode;
 }
 
-const ToggleTile = ({ title, description, checked, disabled = false, experimental = false, requires, onChange }: {
-  title: string;
-  description: string;
-  checked: boolean;
-  disabled?: boolean;
-  experimental?: boolean;
-  requires?: string;
-  onChange: (checked: boolean) => void;
-}) => (
-  <label className="settings-tile settings-toggle-tile" data-active={checked && !disabled} data-disabled={disabled}>
-    <span className="settings-tile__top">
-      <span className="settings-tile__title">{title}</span>
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled}
-        onChange={event => onChange(event.target.checked)} aria-label={title} />
-      <span className="settings-switch" aria-hidden="true" />
-    </span>
-    <span className="settings-tile__description">{description}</span>
-    {((disabled && requires) || experimental) && <span className="settings-tile__state">{disabled && requires ? `${experimental ? 'Experimental · ' : ''}Requires ${requires}` : 'Experimental'}</span>}
-  </label>
-);
-
 const SettingsGroup = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <section className="settings-group" aria-label={title}>
     <h2>{title}</h2>
@@ -51,6 +33,7 @@ const SettingsGroup = ({ title, children }: { title: string; children: React.Rea
 
 const SETTINGS_SECTIONS = [
   { id: 'home', label: 'Home' },
+  { id: 'capture', label: 'Capture' },
   { id: 'activity', label: 'Activity' },
   { id: 'general', label: 'General' },
   { id: 'writing', label: 'Writing' },
@@ -73,6 +56,7 @@ const ACCENT_PRESETS = [
 const SectionIcon = ({ section }: { section: SettingsSection }) => {
   const paths: Record<SettingsSection, React.ReactNode> = {
     home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" /></>,
+    capture: <path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4" />,
     activity: <><path d="M4 19V9m5 10V5m5 14v-7m5 7V3" /></>,
     writing: <><path d="m16 3 5 5-12 12-6 1 1-6L16 3ZM13 6l5 5" /></>,
     snippets: <><rect x="7" y="7" width="14" height="14" rx="3" /><path d="M17 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2M11 12h6m-6 4h4" /></>,
@@ -172,6 +156,7 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLElement>(null);
+  const capture = useCaptureStatus();
   const [activeSection, setActiveSection] = useState<SettingsSection>('home');
 
   useEffect(() => window.electronAPI.onOpenSettings(() => {
@@ -586,12 +571,13 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
       onKeyDown={handlePageKeyDown}>
         <div className="settings-shell">
           <aside className="settings-sidebar">
-            {[{ label: 'Workspace', sections: SETTINGS_SECTIONS.slice(0, 2) },
-              { label: 'Settings', sections: SETTINGS_SECTIONS.slice(2) }].map(group => (
+            {[{ label: 'Workspace', sections: SETTINGS_SECTIONS.slice(0, 3).filter(item => item.id !== 'capture' || window.electronAPI.platform === 'darwin') },
+              { label: 'Settings', sections: SETTINGS_SECTIONS.slice(3) }].map(group => (
               <nav key={group.label} className="settings-nav-group" aria-label={group.label}>
                 <span className="settings-nav-label" aria-hidden="true">{group.label}</span>
                 {group.sections.map(section => (
               <button key={section.id} type="button" className="settings-nav-item"
+                data-capture={section.id === 'capture' ? capture.status?.state : undefined}
                 aria-label={section.label} title={section.label}
                 aria-current={activeSection === section.id ? 'page' : undefined}
                 aria-controls={`settings-panel-${section.id}`}
@@ -605,7 +591,7 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
             {sidebarFooter && <div className="settings-sidebar-footer">{sidebarFooter}</div>}
           </aside>
           <main className="settings-content" data-section={activeSection} ref={contentRef}>
-            {activeSection !== 'home' && <header className={`settings-page-heading${activeSection === 'snippets' ? ' settings-page-heading--snippets' : ''}`}>
+            {activeSection !== 'home' && activeSection !== 'capture' && <header className={`settings-page-heading${activeSection === 'snippets' ? ' settings-page-heading--snippets' : ''}`}>
               <h1>{SETTINGS_SECTIONS.find(section => section.id === activeSection)?.label}</h1>
               <p className="settings-help">{activeSection === 'activity' ? 'Your dictation usage and transcription exports.'
                 : activeSection === 'general' ? 'Shortcuts, recording, and how Memo runs on your computer.'
@@ -617,6 +603,9 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
             <section id="settings-panel-home" className="settings-panel settings-panel--home" aria-label="Home" hidden={activeSection !== 'home'}>
               {children}
             </section>
+            {window.electronAPI.platform === 'darwin' && <section id="settings-panel-capture" className="settings-panel settings-panel--home" aria-label="Capture" hidden={activeSection !== 'capture'}>
+              {activeSection === 'capture' && <CapturePanel status={capture.status} />}
+            </section>}
             <section id="settings-panel-activity" className="settings-panel" aria-label="Activity" hidden={activeSection !== 'activity'}>
               <section className="settings-activity-panel" aria-label="Dictation activity">
                 {activeSection === 'activity' && <ActivityInsights />}
@@ -727,6 +716,7 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
                   onChange={async enabled => { setSaveAudio(enabled); await window.electronAPI.interface.setSaveAudio(enabled); }} />
                 {dictationSettingError && <p role="alert" className="settings-error">{dictationSettingError}</p>}
               </SettingsGroup>
+              {window.electronAPI.platform === 'darwin' && <CaptureControls {...capture} />}
               <SettingsGroup title="App & appearance">
                 <ToggleTile title="Start at login" checked={startAtLogin} description="Have Memo ready when you sign in to your computer."
                   onChange={async enabled => { setStartAtLogin(enabled); await window.electronAPI.interface.setStartAtLogin(enabled); }} />
@@ -758,6 +748,7 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
                   </div>
                 </section>
               </SettingsGroup>
+              {window.electronAPI.platform === 'darwin' && activeSection === 'general' && <McpSetup />}
             </section>
             <section id="settings-panel-writing" className="settings-panel settings-stack" aria-label="Writing" hidden={activeSection !== 'writing'}>
               <div className="settings-grid">
@@ -861,7 +852,7 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
                 {snippetError && <p role="alert" className="settings-error">{snippetError}</p>}
               </div>
             </section>
-            {activeSection !== 'home' && activeSection !== 'activity' && <footer className="settings-footer">{activeSection === 'snippets' ? 'Snippet edits save when you select Save.' : activeSection === 'writing' ? 'Settings save automatically. Use Save to add an API key.' : 'Changes save automatically.'}</footer>}
+            {activeSection !== 'home' && activeSection !== 'activity' && activeSection !== 'capture' && <footer className="settings-footer">{activeSection === 'snippets' ? 'Snippet edits save when you select Save.' : activeSection === 'writing' ? 'Settings save automatically. Use Save to add an API key.' : 'Changes save automatically.'}</footer>}
           </main>
         </div>
     </div>

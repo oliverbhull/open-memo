@@ -1,10 +1,11 @@
+import { setupCapture } from './captureController';
 import { VoiceAssistantService } from './services/VoiceAssistantService';
 import { VoiceAssistantRegistry } from './services/VoiceAssistantRegistry';
 import type { VoiceAssistantStatus } from '../shared/voiceAssistant';
 import { GLASS_VOICE_TARGET, type AppShortcutState } from '../shared/appShortcut';
 import { ApplicationLauncherService } from './services/ApplicationLauncherService';
 import { calculateDictationLatency, saveDictationLatency } from './services/dictationLatency';
-import { app, autoUpdater, BrowserWindow, ipcMain, systemPreferences, shell, Menu, clipboard, nativeTheme } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, systemPreferences, shell, Menu, clipboard, nativeTheme } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { MemoSttService, TranscriptionData } from './services/MemoSttService';
 import { createTray, getMicrophoneInputState, refreshAudioInputDevices, selectSystemInput, setDictationSetting, setMainWindow, setOpenMainWindowHandler, setLastTranscript, setRecordingState, setProcessingState, updateMenuState, setMemoSttService } from './services/TrayService';
@@ -112,6 +113,28 @@ function cancelHotkeyCapture(): void {
   }
 }
 let isQuitting = false;
+let pasteWarningShown = false;
+
+function showPasteWarning() {
+  if (process.platform !== 'darwin' || pasteWarningShown || isQuitting) return;
+  pasteWarningShown = true;
+  const trusted = systemPreferences.isTrustedAccessibilityClient(false);
+  const pane = trusted ? 'Automation' : 'Accessibility';
+  const guidance = trusted
+    ? 'Check that Memo can control System Events under Automation.'
+    : 'Allow Memo under Accessibility so it can paste into other apps.';
+  void dialog.showMessageBox({
+    type: 'warning',
+    message: 'Memo copied your dictation but could not confirm paste.',
+    detail: `Check the text field before pressing ⌘V. ${guidance}`,
+    buttons: ['OK', 'Open ' + pane], cancelId: 0,
+  }).then(({ response }): Promise<void> | void => {
+    if (response === 1) return shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_' +
+      (trusted ? 'Automation' : 'Accessibility'));
+  }).catch(() => logger.warn('Could not open paste permission settings.'));
+}
+let capture: ReturnType<typeof setupCapture> | undefined;
 let deliveryQueue: Promise<void> = Promise.resolve();
 let micDeviceRecoveryTimer: NodeJS.Timeout | null = null;
 const punctuationService = new PunctuationService();
@@ -181,7 +204,10 @@ function createWindow(): void {
 
   mainWindow.on('blur', cancelHotkeyCapture);
   mainWindow.webContents.on('before-input-event', (event) => { if (capturingRecordingHotkey) event.preventDefault(); });
+  mainWindow.webContents.on('render-process-gone', () => capture?.resetPreviewWindow());
+  mainWindow.webContents.on('did-start-loading', () => capture?.resetPreviewWindow());
   mainWindow.on('closed', () => {
+    capture?.resetPreviewWindow();
     cancelHotkeyCapture();
     setMainWindow(null);
     mainWindow = null;
@@ -301,6 +327,7 @@ function createVoiceAssistantService(id = store.get('voiceAssistantId')): VoiceA
 async function setupMemoSttService(): Promise<void> {
   logger.info('Creating new MemoSttService instance');
   memoSttService = new MemoSttService();
+  memoSttService.onRecorderRestart = capture?.restart;
   voiceAssistantService ??= createVoiceAssistantService();
   memoSttService.setCaptureGuard(async () => { await voiceAssistantService?.recover(); await voiceAssistantService?.cancel(); });
   memoSttService.on('appShortcut', () => {
@@ -432,13 +459,14 @@ async function setupMemoSttService(): Promise<void> {
               });
             }
             const pasteEventMs = performance.now() - pasteEventStarted;
-            if (pasted) delivery = 'pasted';
+            if (pasted) { delivery = 'pasted'; pasteWarningShown = false; }
             logger.debug(
               (pasted ? '[Main] Pasted transcription into focused app' : '[Main] Kept transcription on clipboard') +
               (pressEnterThisTime ? ' (Return requested)' : '') +
               ` clipboard=${clipboardMs.toFixed(1)} ms paste_event=${pasteEventMs.toFixed(1)} ms`
             );
           } catch (pasteErr) {
+            if (delivery === 'clipboard_only') showPasteWarning();
             delivery = 'paste_failed';
             logger.warn('[Main] Paste failed (accessibility may be required):', pasteErr);
           }
@@ -692,7 +720,16 @@ app.whenReady().then(async () => {
   // Create menu bar first (needed for macOS to recognize app)
   createMenuBar();
 
+  if (process.platform === 'darwin') {
+    try {
+      capture = setupCapture(() => mainWindow, () => memoSttService);
+    } catch (error) {
+      logger.error('Capture unavailable:', error);
+    }
+  }
   setOpenMainWindowHandler(openMainWindow);
+  // Show the recording indicator before the renderer can enable Capture.
+  createTray();
   openMainWindow();
   appUpdateService.start();
 
@@ -737,9 +774,7 @@ app.whenReady().then(async () => {
     logger.info('[Main] User not onboarded yet, skipping memo-stt service start');
   }
   
-  // Initialize tray. The overlay window is created on demand when recording
-  // starts so its transparency context is fresh for the active display.
-  createTray();
+  void capture?.start().catch(error => logger.error('Capture startup failed:', error));
 
   app.on('activate', () => {
     openMainWindow();
@@ -756,7 +791,7 @@ const cleanupMemoStt = (): Promise<void> => {
     appUpdateService.stop();
     punctuationService.stop();
     abortGroqRequests();
-    await voiceAssistantService?.cancel();
+    await Promise.all([capture?.shutdown(), voiceAssistantService?.cancel()]);
     await memoSttService?.suspend();
     await deliveryQueue;
     memoSttService = null;
@@ -953,7 +988,9 @@ ipcMain.handle('permissions:open-automation-preferences', async () => {
   }
 });
 
-ipcMain.handle('app:restart', () => {
+ipcMain.handle('app:restart', async () => {
+  isQuitting = true;
+  await cleanupMemoStt();
   app.relaunch();
   app.exit(0);
 });

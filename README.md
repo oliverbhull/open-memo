@@ -200,11 +200,70 @@ On macOS, the separate experimental **Email formatting** setting uses an email
 prompt for Gmail in supported browsers and for Safari. Memo checks the app and
 URL locally and applies your profile signature on your computer.
 
+### Background Capture on Mac
+
+Turn on **Capture** in **General**. Open **Capture** in the sidebar to follow the live feed.
+Press ⌘F to search, or expand an entry to play saved audio or delete it. Capture starts off. When enabled, it resumes each time Memo
+opens. Get consent from everyone involved before recording. A waveform appears at the
+notch while active. Hover over the notch to read the newest captures, scroll for older entries, or drag the bottom edge to resize. Click the feed and press ⌘F to search. Turn Capture off from the menu bar without opening Memo.
+
+Under **Sources and storage**, choose the selected dictation microphone, system
+audio, or both. Capture shares the microphone stream and one loaded
+Conomo model with Fn dictation. If system audio is missing, check System Settings →
+Privacy & Security → Screen & System Audio Recording. macOS can supply silence
+when access is denied. Speech detection can miss quiet speech.
+
+While Fn is held or locked, only dictation transcribes the microphone. If
+Capture’s microphone stays enabled through completion, Capture saves the raw
+transcript once as **Dictation**. Optional audio saving applies to dictations up to 25 minutes long.
+System audio continues recording during dictation.
+
+For background speech, the feed and Capture tab show provisional text. The shared
+offline recognizer decodes the growing clip after about a second and updates
+it roughly every 1.25 seconds. Fn has priority, so previews can pause during
+dictation. Only finalized clips enter history. Capture skips standalone fillers and acknowledgments such as “Yeah hm”, “Okay”
+and “Thank you”. Search for the phrase to review or delete older filtered clips.
+
+Capture stores transcripts, timestamps, source, active app and available window
+title in `capture/history.sqlite` under Memo’s local user data directory.
+Search by words, app or title. Transcripts are kept indefinitely by default.
+Saving speech clips is off by default and has a separate seven-day retention
+setting. Deleting an entry removes its clip too. Turning Capture off stops
+recording and finishes pending transcription. It preserves existing history.
+Capture uses local Conomo recognition and does not send entries to Groq or
+an assistant.
+
+### Connect to chat on Mac
+
+Open **General → Connect to chat (MCP)**. Choose **Copy Codex command**, run it
+in Terminal and start a new session. For another local stdio client, choose
+**Copy JSON** and add the `open-memo` entry to its MCP servers. Copy again if
+you move Memo. Disconnect by removing the server from your client.
+
+The read-only server runs on demand. A connected client can read saved text,
+timestamps, sources and IDs even while Capture is off. It can send results to
+a model provider. Only connect clients you trust. The server has no network
+listener and exposes no audio, window titles or app context.
+
+Try “Find my dictated ideas about onboarding from the past seven days” or
+“Find yesterday’s afternoon calls and summarize decisions from the second one.”
+Search uses literal phrases. Sessions group speech separated by less than ten
+minutes by default. They can include unrelated speech or split a single call.
+
+- `find_sessions` returns time windows and source counts. Adjust `gapMinutes` to change grouping.
+- `search_memos` returns newest matches first. `read_window` returns speech in chronological order.
+  Specify `hours` (default 24) or an inclusive `start` and exclusive `end` up to 366 days apart.
+  Unzoned dates use the Mac’s local time. Use the returned boundaries with `nextOffset` for stable paging.
+- The default combines Home dictation, microphone and system audio. Use `source` to narrow
+  to `dictation`, `mic`, `system`, `capture` or raw `captured_dictation` copies.
+- `get_memo` retrieves a transcript by ID, with character offsets for long text.
+
 ### Permissions
 
 | Permission | Why Memo needs it |
 | --- | --- |
-| **Microphone** | Hear your voice for dictation. |
+| **Microphone** | Hear your voice for dictation and optional Capture. |
+| **System Audio Recording** (Mac, optional) | Transcribe audio playing on your Mac in Capture. |
 | **Accessibility** (Mac) | Insert text into the app you are using. |
 | **Input Monitoring** (Mac) | Detect the recording shortcut. |
 | **Bluetooth** (optional) | Connect a Memo microphone or recorder. |

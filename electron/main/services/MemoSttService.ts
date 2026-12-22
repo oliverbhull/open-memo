@@ -126,7 +126,8 @@ export class MemoSttService extends EventEmitter {
     this.emit('readiness', this.getReadiness());
   }
 
-  async waitUntilReady(timeoutMs = 60_000): Promise<DictationReadiness> {
+  async waitUntilReady(timeoutMs = 60_000, signal?: AbortSignal): Promise<DictationReadiness> {
+    signal?.throwIfAborted();
     if (this.readiness.ready) return this.getReadiness();
     if (this.status === 'error') {
       throw new Error('Memo could not start the microphone and keyboard shortcut.');
@@ -134,6 +135,7 @@ export class MemoSttService extends EventEmitter {
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timeout);
+        signal?.removeEventListener('abort', cancel);
         this.removeListener('readiness', onReadiness);
         this.removeListener('error', onError);
         this.removeListener('status', onStatus);
@@ -161,6 +163,8 @@ export class MemoSttService extends EventEmitter {
         cleanup();
         reject(new Error('Memo could not finish preparing the microphone and keyboard shortcut.'));
       }, timeoutMs);
+      const cancel = () => onError(new Error('Capture cancelled.'));
+      signal?.addEventListener('abort', cancel);
       this.on('readiness', onReadiness);
       this.on('error', onError);
       this.on('status', onStatus);
@@ -598,7 +602,14 @@ export class MemoSttService extends EventEmitter {
   /**
    * Restart the memo-stt service
    */
+  onRecorderRestart?: (restart: () => Promise<void>) => Promise<void>;
+
   async restart(): Promise<void> {
+    if (this.onRecorderRestart) return this.onRecorderRestart(() => this.restartProcess());
+    return this.restartProcess();
+  }
+
+  private async restartProcess(): Promise<void> {
     logger.info(`[MemoSttService #${this.instanceId}] Restarting memo-stt service...`);
     await this.stop();
     await this.start();
@@ -613,6 +624,81 @@ export class MemoSttService extends EventEmitter {
         logger.warn(`[MemoSttService] Could not send ${signal}:`, error);
       }
     }
+  }
+
+  // Capture shares the existing process and decoder. Never use sendCommand
+  // for PCM because its diagnostic paths log the command payload.
+  private captureSequence = 0;
+
+  setCapturePreviews(visible: boolean) {
+    const input = this.process?.stdin;
+    if (input && !this.stdinClosed && input.writable && this.status === 'running') {
+      input.write(visible ? 'CAPTURE_PREVIEWS:1\n' : 'CAPTURE_PREVIEWS:0\n');
+    }
+  }
+
+  async openCapture(settings: { mic: boolean; system: boolean; saveAudio: boolean }, receive: (event: any) => void, signal?: AbortSignal) {
+    const child = this.process;
+    if (!child?.stdin || this.status !== 'running') throw new Error('Dictation is unavailable.');
+    await this.waitUntilReady(60_000, signal);
+    signal?.throwIfAborted();
+    if (this.process !== child || this.stdinClosed) throw new Error('Recorder changed.');
+    let resolve!: () => void;
+    const stopped = new Promise<void>(done => { resolve = done; });
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      child.removeListener('close', disconnected);
+      this.removeListener('captureEvent', event);
+      resolve();
+    };
+    const disconnected = () => {
+      finish();
+      receive({ type: 'error', message: 'The dictation recorder stopped. Retry Capture when ready.' });
+    };
+    const event = (value: any) => {
+      if (value.type === 'stopped') finish();
+      else receive(value);
+    };
+    child.once('close', disconnected);
+    this.on('captureEvent', event);
+    child.stdin.write(settings.mic && settings.saveAudio ? 'CAPTURE_SAVE_AUDIO:1\n' : 'CAPTURE_SAVE_AUDIO:0\n');
+    child.stdin.write(`CAPTURE_START:${+settings.mic}:${+settings.system}\n`);
+    return async () => {
+      if (finished) return;
+      child.stdin?.write('CAPTURE_STOP\n');
+      // Fail closed if a system tap cannot be stopped.
+      const timer = setTimeout(() => {
+        if (!finished && this.process === child) this.signalProcessGroup(child, 'SIGKILL');
+      }, 5000);
+      await stopped;
+      clearTimeout(timer);
+    };
+  }
+
+  transcribeCapture(pcm: string): Promise<string> {
+    const child = this.process;
+    const input = child?.stdin;
+    if (!child || !input || this.stdinClosed || this.status !== 'running') {
+      return Promise.reject(new Error('Shared speech worker is unavailable.'));
+    }
+    const id = ++this.captureSequence;
+    const channel = 'captureResult:' + id;
+    return new Promise((resolve, reject) => {
+      const finish = (text?: unknown) => {
+        clearTimeout(timer);
+        child.removeListener('close', failed);
+        this.removeListener(channel, finish);
+        if (typeof text === 'string') resolve(text);
+        else reject(new Error('Shared speech worker did not transcribe the clip.'));
+      };
+      const failed = () => finish();
+      const timer = setTimeout(failed, 125_000);
+      child.once('close', failed);
+      this.once(channel, finish);
+      input.write(`CAPTURE_AUDIO:${id}:${pcm}\n`);
+    });
   }
 
   private handleStdout(data: Buffer): void {
@@ -642,6 +728,20 @@ export class MemoSttService extends EventEmitter {
   }
 
   private async processLine(line: string): Promise<void> {
+    if (line.startsWith('CAPTURE_EVENT:')) {
+      try { this.emit('captureEvent', JSON.parse(line.slice('CAPTURE_EVENT:'.length))); }
+      catch { this.emit('captureEvent', { type: 'error', message: 'Invalid recorder event.' }); }
+      return;
+    }
+    if (line.startsWith('CAPTURE_RESULT:')) {
+      const match = /^CAPTURE_RESULT:(\d+):(.*)$/.exec(line);
+      if (match) {
+        let result = null;
+        try { result = JSON.parse(match[2]!); } catch { /* reject invalid response */ }
+        this.emit('captureResult:' + match[1], result);
+      }
+      return;
+    }
     if (line === 'APP_SHORTCUT') { this.emit('appShortcut'); return; }
     if (line.startsWith('MIC_GLASS:')) {
       const value = JSON.parse(line.slice('MIC_GLASS:'.length));

@@ -1,3 +1,4 @@
+import type { CaptureStatus } from '../../shared/capture';
 import { app, Menu, Tray, nativeImage, clipboard, dialog } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -26,6 +27,23 @@ let lastTranscript: string | null = null;
 let mainWindow: BrowserWindow | null = null;
 let memoSttService: MemoSttService | null = null;
 let openMainWindowHandler: (() => void) | null = null;
+let notchUnavailable = false;
+export function setNotchUnavailable(unavailable: boolean) {
+  if (notchUnavailable === unavailable) return;
+  notchUnavailable = unavailable;
+  updateMenuState();
+}
+
+let captureStatus: CaptureStatus | undefined;
+let toggleCapture: (() => Promise<unknown>) | undefined;
+
+export function setCaptureTray(status: CaptureStatus, toggle: () => Promise<unknown>) {
+  if (captureStatus?.state === status.state && captureStatus.settings.enabled === status.settings.enabled) return;
+  captureStatus = status;
+  toggleCapture = toggle;
+  updateMenuState();
+}
+
 let changingHandsFreeMode = false;
 
 /** Apply the same setting and recorder changes from Settings and the tray. */
@@ -308,7 +326,7 @@ export function updateMenuState() {
   try {
     if (isProcessing && trayProcessingIcon) {
       tray.setImage(trayProcessingIcon);
-    } else if (isRecording && trayRecordingIcon) {
+    } else if ((isRecording || (notchUnavailable && captureStatus?.state === 'capturing')) && trayRecordingIcon) {
       tray.setImage(trayRecordingIcon);
     } else if (trayBaseIcon) {
       tray.setImage(trayBaseIcon);
@@ -356,6 +374,13 @@ export function updateMenuState() {
   const contextMenu = Menu.buildFromTemplate([
     { label: statusText, enabled: false },
     { label: 'Open Memo', click: () => openMainWindow() },
+    ...(captureStatus ? [{
+      label: captureStatus.settings.enabled ? 'Turn Capture Off' : 'Turn Capture On…',
+      enabled: captureStatus.state !== 'stopping',
+      click: () => {
+        void toggleCapture?.().catch(error => dialog.showErrorBox('Could not change Capture', String(error)));
+      },
+    }] : []),
     { label: 'Settings…', click: () => openSettings() },
     { type: 'separator' },
     {

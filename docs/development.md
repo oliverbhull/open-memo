@@ -2,7 +2,7 @@
 
 ## Requirements and checks
 
-Use an Apple silicon Mac with macOS 15+, Node.js 22.12 or newer, Python 3,
+Use an Apple silicon Mac with macOS 15+, Node.js 22.13 or newer, Python 3,
 Rust 1.88+, Xcode command-line tools and the native build prerequisites in CI.
 `npm ci` installs the locked JavaScript dependencies. `npm run check` runs both
 TypeScript configurations and maintained application tests without starting Memo.
