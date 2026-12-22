@@ -121,7 +121,6 @@ window.addEventListener('DOMContentLoaded', () => {
     animating = motion.level > 0 || motion.displayed.some(Boolean);
     if (animating) requestAnimationFrame(frame);
   }
-  ipcRenderer.on('capture:dictating', (_, active) => group.classList.toggle('dictating', !!active));
   const normalized = value => Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
   ipcRenderer.on('capture:levels', (_, mic, system) => {
     motion.accept(Math.max(normalized(mic), normalized(system)), performance.now() / 1000);

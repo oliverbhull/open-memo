@@ -38,7 +38,7 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
 
   function changed(status: CaptureStatus) {
     if (closing) return;
-    setCaptureNotch(status.state === 'capturing');
+    setCaptureNotch(status.state === 'capturing', (query, offset) => service.search(query, offset));
     setCaptureTray(status, () => configure({ enabled: !service.status().settings.enabled }));
     const window = getWindow();
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {

@@ -1,6 +1,7 @@
 import type { AsrModelId, PhraseReplacementRule, ToastData } from '../../shared/electron-api';
 
 export interface StoreSchema {
+  captureHistoryHeight?: number;
   glassVoiceEnabled: boolean;
   voiceAssistantId: string;
   shortcutAppPath: string | null;

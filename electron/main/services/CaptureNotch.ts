@@ -1,3 +1,4 @@
+import { attachCaptureFeed } from './CaptureFeed';
 import { execFile } from 'node:child_process';
 import { setNotchUnavailable } from './TrayService';
 import { app, BrowserWindow, screen } from 'electron';
@@ -5,13 +6,8 @@ import path from 'node:path';
 
 let notch: BrowserWindow | undefined;
 
-let dictating = false;
+let refreshFeed: (() => void) | undefined;
 let revision = 0;
-
-export function setNotchDictation(active: boolean) {
-  dictating = active;
-  notch?.webContents.send('capture:dictating', active);
-}
 
 // Use the same 58pt wings as Capture, measured from the actual AppKit cutout.
 function position(camera?: { left: number; right: number; height: number }) {
@@ -49,21 +45,21 @@ function reposition() {
       setNotchUnavailable(camera !== null && frame.width === 116);
       if (!win.webContents.isLoading() && !win.isVisible()) {
         win.showInactive();
-        setNotchDictation(dictating);
       }
     });
 }
 
-export function setCaptureNotch(active: boolean) {
+export function setCaptureNotch(active: boolean, search?: Parameters<typeof attachCaptureFeed>[1]) {
   if (process.platform !== 'darwin') return;
   if (!active) {
     const previous = notch;
     notch = undefined;
+    refreshFeed = undefined;
     previous?.destroy();
     setNotchUnavailable(false);
     return;
   }
-  if (notch) return;
+  if (notch) { refreshFeed?.(); return; }
   const root = app.getAppPath();
   const win = new BrowserWindow({
     ...position(), frame: false, transparent: true, backgroundColor: '#00000000',
@@ -75,6 +71,7 @@ export function setCaptureNotch(active: boolean) {
     },
   });
   notch = win;
+  if (search) refreshFeed = attachCaptureFeed(win, search);
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(true);
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
