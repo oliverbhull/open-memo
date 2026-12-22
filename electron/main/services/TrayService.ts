@@ -27,6 +27,13 @@ let lastTranscript: string | null = null;
 let mainWindow: BrowserWindow | null = null;
 let memoSttService: MemoSttService | null = null;
 let openMainWindowHandler: (() => void) | null = null;
+let notchUnavailable = false;
+export function setNotchUnavailable(unavailable: boolean) {
+  if (notchUnavailable === unavailable) return;
+  notchUnavailable = unavailable;
+  updateMenuState();
+}
+
 let captureStatus: CaptureStatus | undefined;
 let toggleCapture: (() => Promise<unknown>) | undefined;
 
@@ -286,11 +293,6 @@ function openSettings() {
 export function updateMenuState() {
   if (!tray) return;
   
-  if (captureStatus) {
-    const label = { capturing: '● REC', starting: 'Starting…', stopping: 'Stopping…', error: 'Capture !', off: '' };
-    tray.setTitle(label[captureStatus.state]);
-  }
-
   // If menu is open, defer the update until it closes
   if (menuIsOpen) {
     pendingMenuUpdate = true;
@@ -324,7 +326,7 @@ export function updateMenuState() {
   try {
     if (isProcessing && trayProcessingIcon) {
       tray.setImage(trayProcessingIcon);
-    } else if (isRecording && trayRecordingIcon) {
+    } else if ((isRecording || (notchUnavailable && captureStatus?.state === 'capturing')) && trayRecordingIcon) {
       tray.setImage(trayRecordingIcon);
     } else if (trayBaseIcon) {
       tray.setImage(trayBaseIcon);

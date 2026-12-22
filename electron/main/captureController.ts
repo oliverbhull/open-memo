@@ -1,3 +1,4 @@
+import { setCaptureNotch, updateCaptureNotch } from './services/CaptureNotch';
 import { captureForegroundApplicationContext } from './services/BrowserContextService';
 import { dialog, ipcMain, type BrowserWindow } from 'electron';
 import type { MemoSttService } from './services/MemoSttService';
@@ -15,6 +16,10 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
     async (settings, receive, signal) => {
       let pending = Promise.resolve();
       const stop = await recorder().openCapture(settings, event => {
+        if (event.type === 'levels') {
+          if (!signal.aborted && !closing) updateCaptureNotch(event.mic, event.system);
+          return;
+        }
         if (event.type !== 'utterance') return receive(event);
         const snapshot = captureForegroundApplicationContext().catch(() => undefined);
         pending = pending.then(async () => {
@@ -33,6 +38,7 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
 
   function changed(status: CaptureStatus) {
     if (closing) return;
+    setCaptureNotch(status.state === 'capturing');
     setCaptureTray(status, () => configure({ enabled: !service.status().settings.enabled }));
     const window = getWindow();
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
@@ -81,6 +87,7 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
     start: () => closing ? Promise.resolve() : service.start(),
     shutdown: () => {
       closing = true;
+      setCaptureNotch(false);
       return service.shutdown();
     },
   };

@@ -204,8 +204,8 @@ URL locally and applies your profile signature on your computer.
 
 Select **Capture** in the sidebar to search local history or turn on background
 transcription. Capture starts off. When enabled, it resumes each time Memo
-opens. Get consent from everyone involved before recording. The menu bar shows
-**● REC** while active and lets you turn it off without opening Memo.
+opens. Get consent from everyone involved before recording. A waveform appears at the
+notch while active. Turn Capture off from the menu bar without opening Memo.
 
 Under **Sources and storage**, choose the selected dictation microphone, system
 audio, or both. Capture shares the microphone stream and one loaded

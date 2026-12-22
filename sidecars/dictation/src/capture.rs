@@ -8,7 +8,7 @@ use serde_json::json;
 use std::{
     sync::{mpsc, Mutex},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +56,8 @@ pub fn start(mic: bool, system: bool) {
             None
         };
         let mut gates = [Gate::new(false), Gate::new(true)];
+        let interval = Duration::from_millis(40);
+        let mut tick = Instant::now() + interval;
         while stop.try_recv().is_err() {
             if OVERFLOW.load(Ordering::Acquire) {
                 emit(
@@ -77,7 +79,12 @@ pub fn start(mic: bool, system: bool) {
                     _ => {}
                 }
             }
-            match rx.recv_timeout(Duration::from_millis(40)) {
+            let now = Instant::now();
+            if now >= tick {
+                emit(json!({"type":"levels","mic":gates[0].level(),"system":gates[1].level()}));
+                tick = now + interval;
+            }
+            match rx.recv_timeout(tick.saturating_duration_since(now)) {
                 Ok((source, data, rate)) => gates[source as usize].push(&data, rate),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     thread::sleep(Duration::from_millis(20))
@@ -114,6 +121,8 @@ struct Gate {
     samples: Vec<i16>,
     silence: usize,
     active: bool,
+    peak: f32,
+    displayed: f32,
 }
 impl Gate {
     fn new(system: bool) -> Self {
@@ -124,6 +133,8 @@ impl Gate {
             samples: vec![],
             silence: 0,
             active: false,
+            peak: 0.0,
+            displayed: 0.0,
         }
     }
     fn push(&mut self, pcm: &[i16], rate: u32) {
@@ -137,7 +148,9 @@ impl Gate {
         let data = self.converter.push(pcm, false);
         for frame in data.chunks(320) {
             self.samples.extend_from_slice(frame);
-            if crate::compute_rms(frame) > if self.system { 55.0 } else { 220.0 } {
+            let rms = crate::compute_rms(frame);
+            self.peak = self.peak.max(rms);
+            if rms > if self.system { 55.0 } else { 220.0 } {
                 self.active = true;
                 self.silence = 0;
             } else {
@@ -151,6 +164,18 @@ impl Gate {
             }
         }
     }
+    // Log-scale the strongest frame since the previous tick. Decay even
+    // when a device suspends callbacks entirely during silence.
+    fn level(&mut self) -> f32 {
+        let normalized = ((self.peak / 32.0).max(1.0).log10() / 3.0).min(1.0);
+        self.peak = 0.0;
+        self.displayed = normalized.max(self.displayed * 0.75);
+        if self.displayed < 0.001 {
+            self.displayed = 0.0;
+        }
+        self.displayed
+    }
+
     fn flush(&mut self) {
         if self.active && self.samples.len() >= 1600 {
             let (app, title) = crate::app_detection::get_application_context();
@@ -179,4 +204,22 @@ fn silence_is_bounded_and_sources_are_independent() {
     let mut system = Gate::new(true);
     system.push(&[100; 320], 16000);
     assert!(system.active);
+}
+
+#[test]
+fn levels_are_independent_bounded_and_decay_without_callbacks() {
+    let mut mic = Gate::new(false);
+    let mut system = Gate::new(true);
+    mic.push(&[i16::MIN; 320], 16000);
+    mic.push(&[0; 320], 16000);
+    assert_eq!(mic.level(), 1.0);
+    assert_eq!(system.level(), 0.0);
+    system.push(&[1000; 320], 16000);
+    let level = system.level();
+    assert!(level > 0.0 && level < 1.0);
+    assert!(system.level() < level);
+    for _ in 0..25 {
+        mic.level();
+    }
+    assert_eq!(mic.level(), 0.0);
 }

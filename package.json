@@ -164,6 +164,8 @@
       "assets/icon_blue-16.png",
       "assets/icon_blue-16@2x.png",
       "electron/renderer/overlay.html",
+      "electron/renderer/capture-notch.html",
+      "electron/preload/capture-notch.cjs",
       "package.json"
     ],
     "extraResources": [

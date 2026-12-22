@@ -5,7 +5,7 @@ import type { VoiceAssistantStatus } from '../shared/voiceAssistant';
 import { GLASS_VOICE_TARGET, type AppShortcutState } from '../shared/appShortcut';
 import { ApplicationLauncherService } from './services/ApplicationLauncherService';
 import { calculateDictationLatency, saveDictationLatency } from './services/dictationLatency';
-import { app, autoUpdater, BrowserWindow, ipcMain, systemPreferences, shell, Menu, clipboard, nativeTheme } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, systemPreferences, shell, Menu, clipboard, nativeTheme } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { MemoSttService, TranscriptionData } from './services/MemoSttService';
 import { createTray, getMicrophoneInputState, refreshAudioInputDevices, selectSystemInput, setDictationSetting, setMainWindow, setOpenMainWindowHandler, setLastTranscript, setRecordingState, setProcessingState, updateMenuState, setMemoSttService } from './services/TrayService';
@@ -113,6 +113,27 @@ function cancelHotkeyCapture(): void {
   }
 }
 let isQuitting = false;
+let pasteWarningShown = false;
+
+function showPasteWarning() {
+  if (process.platform !== 'darwin' || pasteWarningShown || isQuitting) return;
+  pasteWarningShown = true;
+  const trusted = systemPreferences.isTrustedAccessibilityClient(false);
+  const pane = trusted ? 'Automation' : 'Accessibility';
+  const guidance = trusted
+    ? 'Check that Memo can control System Events under Automation.'
+    : 'Allow Memo under Accessibility so it can paste into other apps.';
+  void dialog.showMessageBox({
+    type: 'warning',
+    message: 'Memo copied your dictation but could not confirm paste.',
+    detail: `Check the text field before pressing ⌘V. ${guidance}`,
+    buttons: ['OK', 'Open ' + pane], cancelId: 0,
+  }).then(({ response }): Promise<void> | void => {
+    if (response === 1) return shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_' +
+      (trusted ? 'Automation' : 'Accessibility'));
+  }).catch(() => logger.warn('Could not open paste permission settings.'));
+}
 let capture: ReturnType<typeof setupCapture> | undefined;
 let deliveryQueue: Promise<void> = Promise.resolve();
 let micDeviceRecoveryTimer: NodeJS.Timeout | null = null;
@@ -435,13 +456,14 @@ async function setupMemoSttService(): Promise<void> {
               });
             }
             const pasteEventMs = performance.now() - pasteEventStarted;
-            if (pasted) delivery = 'pasted';
+            if (pasted) { delivery = 'pasted'; pasteWarningShown = false; }
             logger.debug(
               (pasted ? '[Main] Pasted transcription into focused app' : '[Main] Kept transcription on clipboard') +
               (pressEnterThisTime ? ' (Return requested)' : '') +
               ` clipboard=${clipboardMs.toFixed(1)} ms paste_event=${pasteEventMs.toFixed(1)} ms`
             );
           } catch (pasteErr) {
+            if (delivery === 'clipboard_only') showPasteWarning();
             delivery = 'paste_failed';
             logger.warn('[Main] Paste failed (accessibility may be required):', pasteErr);
           }
