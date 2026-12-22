@@ -119,27 +119,18 @@ window.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('resize', resize);
   resize();
 
-  // The recorder supplies 25 samples/s. Avoid repainting at ProMotion's
-  // refresh rate and stop all frame work when the meter settles.
+  // Only the five bars need painting. Animate independently of the display's
+  // refresh rate and the audio/preview clocks. Attack starts immediately.
   let scheduled = false;
-  let lastDraw = -Infinity;
-  function frame(now) {
-    if (now - lastDraw < 38) {
-      requestAnimationFrame(frame);
-      return;
-    }
-    lastDraw = now;
-    motion.advance(now / 1000, reduced.matches);
+  function frame() {
+    motion.advance(performance.now() / 1000, reduced.matches);
     draw();
     scheduled = motion.level > 0 || motion.displayed.some(Boolean);
-    if (scheduled) setTimeout(() => requestAnimationFrame(frame), 30);
+    if (scheduled) setTimeout(frame, 80);
   }
   const normalized = value => Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
   ipcRenderer.on('capture:levels', (_, mic, system) => {
     motion.accept(Math.max(normalized(mic), normalized(system)), performance.now() / 1000);
-    if (!scheduled && motion.level) {
-      scheduled = true;
-      requestAnimationFrame(frame);
-    }
+    if (!scheduled && motion.level) frame();
   });
 });

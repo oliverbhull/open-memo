@@ -17,6 +17,7 @@ function harness(vocabWords = []) {
     const child = new EventEmitter();
     Object.assign(child, { exitCode: null, signalCode: null, killed: false });
     child.stdin = new EventEmitter();
+    child.stdin.writable = true;
     child.stdin.write = command => { commands.push(command); return true; };
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
     child.kill = () => true;
@@ -125,6 +126,9 @@ test('Capture reuses dictation, isolates results and drains before stopping', as
   assert.equal(commands.at(-1), 'CAPTURE_START:1:0\n');
   const send = line => child.stdout.emit('data', Buffer.from(line + '\n'));
   send('CAPTURE_EVENT:{"type":"ready"}');
+  service.setCapturePreviews(false);
+  service.setCapturePreviews(true);
+  assert.deepEqual(commands.slice(-2), ['CAPTURE_PREVIEWS:0\n', 'CAPTURE_PREVIEWS:1\n']);
   const result = service.transcribeCapture('AQACAA==');
   assert.equal(commands.at(-1), 'CAPTURE_AUDIO:1:AQACAA==\n');
   send('CAPTURE_RESULT:2:"stale"');

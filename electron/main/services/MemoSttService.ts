@@ -630,6 +630,13 @@ export class MemoSttService extends EventEmitter {
   // for PCM because its diagnostic paths log the command payload.
   private captureSequence = 0;
 
+  setCapturePreviews(visible: boolean) {
+    const input = this.process?.stdin;
+    if (input && !this.stdinClosed && input.writable && this.status === 'running') {
+      input.write(visible ? 'CAPTURE_PREVIEWS:1\n' : 'CAPTURE_PREVIEWS:0\n');
+    }
+  }
+
   async openCapture(settings: { mic: boolean; system: boolean }, receive: (event: any) => void, signal?: AbortSignal) {
     const child = this.process;
     if (!child?.stdin || this.status !== 'running') throw new Error('Dictation is unavailable.');

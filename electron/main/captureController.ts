@@ -9,10 +9,14 @@ import { setCaptureTray } from './services/TrayService';
 export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder: () => MemoSttService | null) {
   let previewWindow: BrowserWindow | null = null;
   function previewVisible() {
-    return isCaptureFeedVisible() || (previewWindow && previewWindow === getWindow() &&
+    return (previewWindow && previewWindow === getWindow() &&
       !previewWindow.isDestroyed() && previewWindow.isVisible() && !previewWindow.isMinimized());
   }
 
+  function syncPreviews(feedOpen = isCaptureFeedVisible()) {
+    if (closing || service.status().state !== 'capturing') return;
+    getRecorder()?.setCapturePreviews(feedOpen || !!previewVisible());
+  }
   function recorder() {
     const current = getRecorder();
     if (!current) throw new Error('Complete dictation setup before enabling Capture.');
@@ -27,7 +31,7 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
           return;
         }
         if (event.type === 'preview') {
-          pending = pending.then(() => { if (!signal.aborted && previewVisible()) receive(event); });
+          pending = pending.then(() => { if (!signal.aborted && (isCaptureFeedVisible() || previewVisible())) receive(event); });
           return;
         }
         if (event.type !== 'utterance') return receive(event);
@@ -54,9 +58,12 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
   let closing = false;
   let confirming = false;
 
+  let lastState: CaptureStatus['state'] | undefined;
   function changed(status: CaptureStatus) {
     if (closing) return;
-    setCaptureNotch(status.state === 'capturing', (query, offset) => service.search(query, offset));
+    setCaptureNotch(status.state === 'capturing', (query, offset) => service.search(query, offset), syncPreviews);
+    if (lastState !== status.state) syncPreviews();
+    lastState = status.state;
     setCaptureTray(status, () => configure({ enabled: !service.status().settings.enabled }));
     const window = getWindow();
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
@@ -96,6 +103,7 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
   }
   handle('preview-visible', visible => {
     previewWindow = visible === true ? getWindow() : null;
+    syncPreviews();
   });
   handle('live', () => service.live());
   handle('status', () => service.status());
@@ -105,6 +113,10 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
   handle('audio', id => service.audio(id));
   changed(service.status());
   return {
+    resetPreviewWindow: () => {
+      previewWindow = null;
+      syncPreviews();
+    },
     restart: (restart: () => Promise<void>) => service.withRecorderRestart(restart),
     start: () => closing ? Promise.resolve() : service.start(),
     shutdown: () => {

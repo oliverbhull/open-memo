@@ -55,7 +55,7 @@ function reposition() {
     });
 }
 
-export function setCaptureNotch(active: boolean, search?: Parameters<typeof attachCaptureFeed>[1]) {
+export function setCaptureNotch(active: boolean, search?: Parameters<typeof attachCaptureFeed>[1], onVisibility?: (visible: boolean) => void) {
   if (process.platform !== 'darwin') return;
   if (!active) {
     const previous = notch;
@@ -77,7 +77,7 @@ export function setCaptureNotch(active: boolean, search?: Parameters<typeof atta
     },
   });
   notch = win;
-  if (search) refreshFeed = attachCaptureFeed(win, search);
+  if (search) refreshFeed = attachCaptureFeed(win, search, onVisibility);
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(true);
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });

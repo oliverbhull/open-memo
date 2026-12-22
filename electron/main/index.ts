@@ -204,7 +204,10 @@ function createWindow(): void {
 
   mainWindow.on('blur', cancelHotkeyCapture);
   mainWindow.webContents.on('before-input-event', (event) => { if (capturingRecordingHotkey) event.preventDefault(); });
+  mainWindow.webContents.on('render-process-gone', () => capture?.resetPreviewWindow());
+  mainWindow.webContents.on('did-start-loading', () => capture?.resetPreviewWindow());
   mainWindow.on('closed', () => {
+    capture?.resetPreviewWindow();
     cancelHotkeyCapture();
     setMainWindow(null);
     mainWindow = null;

@@ -12,7 +12,7 @@ function inside({ x, y }: Point, rect: Rectangle) {
 
 // The compact window stays click-through, including over the hardware camera.
 // Only the expanded history receives mouse events. Hover never activates Memo.
-export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
+export function attachCaptureFeed(notch: BrowserWindow, search: Search, onVisibility?: (visible: boolean) => void) {
   const root = app.getAppPath();
   let height = store.get('captureHistoryHeight') || 190;
   function bounds() {
@@ -50,6 +50,7 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
   function reveal(open: boolean) {
     if (open === visible || panel.isDestroyed()) return;
     visible = open;
+    onVisibility?.(open);
     clearTimeout(hide);
     outsideSince = 0;
     const frame = bounds();
@@ -74,7 +75,11 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
   });
   contents.ipc.on('feed:focus', () => { if (visible) panel.focus(); });
   contents.ipc.on('feed:interacting', (_, value) => { interacting = visible && value === true; });
-  contents.ipc.on('feed:searching', (_, value) => { searching = visible && value === true; });
+  contents.ipc.on('feed:searching', (_, value) => {
+    if (!visible) return;
+    searching = value === true;
+    onVisibility?.(!searching);
+  });
   contents.ipc.on('feed:close', () => { dismissed = true; reveal(false); });
   contents.ipc.on('feed:resize', (_, next, finished) => {
     if (!visible || !Number.isFinite(next)) return;
@@ -98,7 +103,11 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
       if (Date.now() - outsideSince >= 450) reveal(false);
     }
   }, 40);
-  panel.once('closed', () => { clearInterval(poll); clearTimeout(hide); });
+  panel.once('closed', () => {
+    clearInterval(poll);
+    clearTimeout(hide);
+    if (visible) onVisibility?.(false);
+  });
   notch.once('closed', () => { if (!panel.isDestroyed()) panel.destroy(); });
   notch.on('move', () => { if (visible) reveal(false); });
   void panel.loadFile(path.join(root, 'electron/renderer/capture-feed.html')).then(() => {
@@ -110,5 +119,5 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
     if (entries) contents.send('feed:live', entries);
     else contents.send('feed:changed');
   }
-  return Object.assign(refresh, { isVisible: () => visible && !panel.isDestroyed() });
+  return Object.assign(refresh, { isVisible: () => visible && !searching && !panel.isDestroyed() });
 }

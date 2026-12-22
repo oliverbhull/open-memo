@@ -14,6 +14,27 @@ use std::{
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
+static PREVIEWS: AtomicBool = AtomicBool::new(true);
+pub fn set_previews(enabled: bool) {
+    PREVIEWS.store(enabled, Ordering::Relaxed);
+}
+
+#[derive(Default)]
+struct Meter {
+    silent_ticks: u64,
+}
+impl Meter {
+    fn should_send(&mut self, mic: f32, system: f32) -> bool {
+        // Keep a second of silence for decay/calibration, then a 1 Hz heartbeat.
+        if mic > 0.0 || system > 0.0 {
+            self.silent_ticks = 0;
+        } else {
+            self.silent_ticks += 1;
+        }
+        self.silent_ticks <= 25 || self.silent_ticks % 25 == 0
+    }
+}
+
 static OVERFLOW: AtomicBool = AtomicBool::new(false);
 type Frame = (bool, Vec<i16>, u32);
 static MIC: Mutex<Option<mpsc::SyncSender<Frame>>> = Mutex::new(None);
@@ -59,6 +80,7 @@ pub fn start(mic: bool, system: bool) {
         };
         let mut gates = [Gate::new(false), Gate::new(true)];
         let interval = Duration::from_millis(40);
+        let mut meter = Meter::default();
         let mut tick = Instant::now() + interval;
         while stop.try_recv().is_err() {
             if OVERFLOW.load(Ordering::Acquire) {
@@ -84,7 +106,10 @@ pub fn start(mic: bool, system: bool) {
             let now = Instant::now();
             if now >= tick {
                 gates[1].flush_if_idle(now);
-                emit(json!({"type":"levels","mic":gates[0].level(),"system":gates[1].level()}));
+                let (mic, system) = (gates[0].level(), gates[1].level());
+                if meter.should_send(mic, system) {
+                    emit(json!({"type":"levels","mic":mic,"system":system}));
+                }
                 tick = now + interval;
             }
             match rx.recv_timeout(tick.saturating_duration_since(now)) {
@@ -153,6 +178,9 @@ impl Gate {
         }
     }
     fn push(&mut self, pcm: &[i16], rate: u32) {
+        self.push_with_previews(pcm, rate, PREVIEWS.load(Ordering::Relaxed));
+    }
+    fn push_with_previews(&mut self, pcm: &[i16], rate: u32, previews: bool) {
         if rate == 0 || pcm.is_empty() {
             return;
         }
@@ -201,7 +229,9 @@ impl Gate {
                 self.send_prefix(80_000 + index * 320 + 160);
                 self.silence = self.silence.min(self.samples.len());
             } else if self.samples.len() >= self.next_preview {
-                self.snapshot(self.samples.len(), true);
+                if previews {
+                    self.snapshot(self.samples.len(), true);
+                }
                 self.next_preview += 20000;
             }
         }
@@ -346,5 +376,41 @@ fn rolling_previews_share_segment_start_and_never_consume_samples() {
         assert!(gate.previews[4].0 > start);
         gate.flush();
         assert_eq!(gate.emitted.concat(), pcm);
+    }
+}
+
+#[test]
+fn hidden_previews_skip_snapshots_without_moving_deadlines_or_finals() {
+    for system in [true, false] {
+        let mut hidden = Gate::new(system);
+        let mut visible = Gate::new(system);
+        let pcm = vec![880; 110_000];
+        for gate in [&mut hidden, &mut visible] {
+            gate.push_with_previews(&pcm[..32_000], 16000, false);
+            assert!(gate.previews.is_empty());
+            assert_eq!(gate.next_preview, 36_000);
+        }
+        hidden.push_with_previews(&pcm[32_000..], 16000, false);
+        visible.push_with_previews(&pcm[32_000..], 16000, true);
+        assert!(hidden.previews.is_empty());
+        assert!((36_000..36_320).contains(&visible.previews[0].1));
+        hidden.flush();
+        visible.flush();
+        assert_eq!(hidden.emitted, visible.emitted);
+        assert_eq!(hidden.emitted.concat(), pcm);
+    }
+}
+
+#[test]
+fn quiet_meter_sends_tail_then_heartbeat_and_resumes_on_either_source() {
+    let mut meter = Meter::default();
+    for (mic, system) in [(0.1, 0.0), (0.0, 0.1)] {
+        for tick in 1..=76 {
+            assert_eq!(
+                meter.should_send(0.0, 0.0),
+                tick <= 25 || tick == 50 || tick == 75
+            );
+        }
+        assert!(meter.should_send(mic, system));
     }
 }

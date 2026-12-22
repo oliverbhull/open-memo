@@ -47,7 +47,8 @@ test('hover opens without focus, follows updates, resizes and closes after point
     getBounds: () => ({ x: 605, y: 0, width: 301, height: 32 }),
     isVisible: () => true, isDestroyed: () => false,
   });
-  const refresh = mod.exports.attachCaptureFeed(notch, () => [{ text: 'synthetic' }]);
+  const demand = [];
+  const refresh = mod.exports.attachCaptureFeed(notch, () => [{ text: 'synthetic' }], open => demand.push(open));
   await Promise.resolve();
   tick();
   assert.equal(refresh.isVisible(), true);
@@ -61,6 +62,10 @@ test('hover opens without focus, follows updates, resizes and closes after point
   tick(); now += 600; tick();
   refresh();
   assert.equal(sent.at(-1)[0], 'feed:changed');
+  ipc.emit('feed:searching', {}, true);
+  assert.equal(refresh.isVisible(), false);
+  ipc.emit('feed:searching', {}, false);
+  assert.equal(refresh.isVisible(), true);
   ipc.emit('feed:resize', {}, 300, true);
   assert.equal(panel.frame.height, 332);
   point = { x: 550, y: 400 };
@@ -71,4 +76,5 @@ test('hover opens without focus, follows updates, resizes and closes after point
   assert.equal(refresh.isVisible(), false);
   assert.deepEqual(ipc['feed:search']({ senderFrame: mainFrame }, '', 0), []);
   notch.emit('closed');
+  assert.deepEqual(demand, [true, false, true, false]);
 });

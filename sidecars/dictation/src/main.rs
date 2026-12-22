@@ -1085,6 +1085,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(cmd) = line {
                 #[cfg(target_os = "macos")]
                 match cmd.as_str() {
+                    "CAPTURE_PREVIEWS:0" => { capture::set_previews(false); continue; }
+                    "CAPTURE_PREVIEWS:1" => { capture::set_previews(true); continue; }
                     "CAPTURE_START:1:0" => { capture::start(true, false); continue; }
                     "CAPTURE_START:0:1" => { capture::start(false, true); continue; }
                     "CAPTURE_START:1:1" => { capture::start(true, true); continue; }
