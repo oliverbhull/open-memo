@@ -200,11 +200,34 @@ On macOS, the separate experimental **Email formatting** setting uses an email
 prompt for Gmail in supported browsers and for Safari. Memo checks the app and
 URL locally and applies your profile signature on your computer.
 
+### Background Capture on Mac
+
+Select **Capture** in the sidebar to search local history or turn on background
+transcription. Capture starts off. When enabled, it resumes each time Memo
+opens. Get consent from everyone involved before recording. The menu bar shows
+**● REC** while active and lets you turn it off without opening Memo.
+
+Under **Sources and storage**, choose the selected dictation microphone, system
+audio, or both. Capture shares the microphone stream and one loaded
+Conomo model with Fn dictation. If system audio is missing, check System Settings →
+Privacy & Security → Screen & System Audio Recording. macOS can supply silence
+when access is denied. Speech detection can miss quiet speech.
+
+Capture stores transcripts, timestamps, source, active app and available window
+title in `capture/history.sqlite` under Memo’s local user data directory.
+Search by words, app or title. Transcripts are kept indefinitely by default.
+Saving speech clips is off by default and has a separate seven-day retention
+setting. Deleting an entry removes its clip too. Turning Capture off stops
+recording and finishes pending transcription. It preserves existing history.
+Capture uses local Conomo recognition and does not send entries to Groq or
+an assistant.
+
 ### Permissions
 
 | Permission | Why Memo needs it |
 | --- | --- |
-| **Microphone** | Hear your voice for dictation. |
+| **Microphone** | Hear your voice for dictation and optional Capture. |
+| **System Audio Recording** (Mac, optional) | Transcribe audio playing on your Mac in Capture. |
 | **Accessibility** (Mac) | Insert text into the app you are using. |
 | **Input Monitoring** (Mac) | Detect the recording shortcut. |
 | **Bluetooth** (optional) | Connect a Memo microphone or recorder. |

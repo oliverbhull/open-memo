@@ -1,3 +1,4 @@
+import { setupCapture } from './captureController';
 import { VoiceAssistantService } from './services/VoiceAssistantService';
 import { VoiceAssistantRegistry } from './services/VoiceAssistantRegistry';
 import type { VoiceAssistantStatus } from '../shared/voiceAssistant';
@@ -112,6 +113,7 @@ function cancelHotkeyCapture(): void {
   }
 }
 let isQuitting = false;
+let capture: ReturnType<typeof setupCapture> | undefined;
 let deliveryQueue: Promise<void> = Promise.resolve();
 let micDeviceRecoveryTimer: NodeJS.Timeout | null = null;
 const punctuationService = new PunctuationService();
@@ -301,6 +303,7 @@ function createVoiceAssistantService(id = store.get('voiceAssistantId')): VoiceA
 async function setupMemoSttService(): Promise<void> {
   logger.info('Creating new MemoSttService instance');
   memoSttService = new MemoSttService();
+  memoSttService.onRecorderRestart = capture?.restart;
   voiceAssistantService ??= createVoiceAssistantService();
   memoSttService.setCaptureGuard(async () => { await voiceAssistantService?.recover(); await voiceAssistantService?.cancel(); });
   memoSttService.on('appShortcut', () => {
@@ -692,7 +695,16 @@ app.whenReady().then(async () => {
   // Create menu bar first (needed for macOS to recognize app)
   createMenuBar();
 
+  if (process.platform === 'darwin') {
+    try {
+      capture = setupCapture(() => mainWindow, () => memoSttService);
+    } catch (error) {
+      logger.error('Capture unavailable:', error);
+    }
+  }
   setOpenMainWindowHandler(openMainWindow);
+  // Show the recording indicator before the renderer can enable Capture.
+  createTray();
   openMainWindow();
   appUpdateService.start();
 
@@ -737,9 +749,7 @@ app.whenReady().then(async () => {
     logger.info('[Main] User not onboarded yet, skipping memo-stt service start');
   }
   
-  // Initialize tray. The overlay window is created on demand when recording
-  // starts so its transparency context is fresh for the active display.
-  createTray();
+  void capture?.start().catch(error => logger.error('Capture startup failed:', error));
 
   app.on('activate', () => {
     openMainWindow();
@@ -756,7 +766,7 @@ const cleanupMemoStt = (): Promise<void> => {
     appUpdateService.stop();
     punctuationService.stop();
     abortGroqRequests();
-    await voiceAssistantService?.cancel();
+    await Promise.all([capture?.shutdown(), voiceAssistantService?.cancel()]);
     await memoSttService?.suspend();
     await deliveryQueue;
     memoSttService = null;
@@ -953,7 +963,9 @@ ipcMain.handle('permissions:open-automation-preferences', async () => {
   }
 });
 
-ipcMain.handle('app:restart', () => {
+ipcMain.handle('app:restart', async () => {
+  isQuitting = true;
+  await cleanupMemoStt();
   app.relaunch();
   app.exit(0);
 });

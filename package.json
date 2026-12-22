@@ -119,6 +119,7 @@
         }
       ],
       "extendInfo": {
+        "NSAudioCaptureUsageDescription": "Capture transcribes audio played by your Mac when you enable system audio.",
         "NSMicrophoneUsageDescription": "Memo needs microphone access to record audio for transcription.",
         "NSAppleEventsUsageDescription": "Memo uses System Events to type your dictation into the app you are using.",
         "NSBluetoothAlwaysUsageDescription": null,

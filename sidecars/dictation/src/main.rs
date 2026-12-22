@@ -16,6 +16,8 @@ mod recording_hotkey;
 use recording_hotkey::{parse_shortcut, ShortcutListener, ShortcutAction};
 mod app_detection;
 mod audio_levels;
+#[cfg(target_os = "macos")]
+mod capture;
 use audio_levels::calculate_speech_audio_levels;
 mod parent_watchdog;
 mod transcription_engine;
@@ -801,6 +803,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 buf.pop_front();
                             }
                         }
+                        #[cfg(target_os = "macos")]
+                        capture::submit(&mono_frame, sample_rate);
                         let levels = calculate_speech_audio_levels(&mono_frame, sample_rate);
                         if is_recording_vad.load(Ordering::Acquire) {
                             audio_buffer_vad
@@ -832,6 +836,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 buf.pop_front();
                             }
                         }
+                        #[cfg(target_os = "macos")]
+                        capture::submit(&mono_frame, sample_rate);
                         let levels = calculate_speech_audio_levels(&mono_frame, sample_rate);
                         if is_recording_vad.load(Ordering::Acquire) {
                             audio_buffer_vad
@@ -863,6 +869,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 buf.pop_front();
                             }
                         }
+                        #[cfg(target_os = "macos")]
+                        capture::submit(&mono_frame, sample_rate);
                         let levels = calculate_speech_audio_levels(&mono_frame, sample_rate);
                         if is_recording_vad.load(Ordering::Acquire) {
                             audio_buffer_vad
@@ -1035,6 +1043,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Never wait for inference on the command reader. Foreground sessions
+    // retain ownership from key-down through the worker's final response.
+    let (capture_tx, capture_rx) = mpsc::sync_channel::<(String, String, Instant)>(4);
+    let capture_engine = engine.clone();
+    let recording = is_recording.clone();
+    std::thread::spawn(move || {
+        for (id, pcm, queued) in capture_rx {
+            let result = loop {
+                if queued.elapsed().as_secs() >= 120 {
+                    break None;
+                }
+                if let Ok(mut worker) = capture_engine.try_lock() {
+                    if !recording.load(Ordering::Acquire) {
+                        if let Some(result) = worker.try_capture(&pcm) {
+                            break result.ok();
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            println_ui_flush!("CAPTURE_RESULT:{}:{}", id, json!(result));
+        }
+    });
+
     // Spawn thread to read commands from stdin
     let engine_for_vocab = engine.clone();
     let shortcut_commands = shortcut_listener.clone();
@@ -1044,6 +1076,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             if let Ok(cmd) = line {
+                #[cfg(target_os = "macos")]
+                match cmd.as_str() {
+                    "CAPTURE_START:1:0" => { capture::start(true, false); continue; }
+                    "CAPTURE_START:0:1" => { capture::start(false, true); continue; }
+                    "CAPTURE_START:1:1" => { capture::start(true, true); continue; }
+                    "CAPTURE_STOP" | "CAPTURE_START:0:0" => { capture::stop(); continue; }
+                    _ => {}
+                }
+                if let Some(value) = cmd.strip_prefix("CAPTURE_AUDIO:") {
+                    if let Some((id, pcm)) = value.split_once(':') {
+                        if !id.is_empty() && id.len() <= 128
+                            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                            && (pcm.len() > 1_000_000 || capture_tx.try_send(
+                                (id.to_owned(), pcm.to_owned(), Instant::now())
+                            ).is_err())
+                        {
+                            println_ui_flush!("CAPTURE_RESULT:{}:null", id);
+                        }
+                    }
+                    continue;
+                }
                 if let Some(value) = cmd.strip_prefix("MIC_GLASS:") {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(value) {
                         if let (Some(id), Some(paused)) = (value["requestId"].as_str(), value["paused"].as_bool()) {

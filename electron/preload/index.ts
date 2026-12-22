@@ -1,3 +1,4 @@
+import type { CaptureStatus } from '../shared/capture';
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppUpdateStatus,
@@ -38,6 +39,18 @@ const errorHandler = (_event: Electron.IpcRendererEvent, error: MemoSttError) =>
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
 const electronAPI = {
+  capture: {
+    status: () => ipcRenderer.invoke('capture:status'),
+    configure: patch => ipcRenderer.invoke('capture:configure', patch),
+    search: (query, offset = 0) => ipcRenderer.invoke('capture:search', query, offset),
+    delete: id => ipcRenderer.invoke('capture:delete', id),
+    audio: id => ipcRenderer.invoke('capture:audio', id),
+    onChanged: callback => {
+      const handler = (_event: Electron.IpcRendererEvent, status: CaptureStatus) => callback(status);
+      ipcRenderer.on('capture:changed', handler);
+      return () => { ipcRenderer.removeListener('capture:changed', handler); };
+    },
+  },
   appShortcut: {
     getStatus: () => ipcRenderer.invoke('app-shortcut:get'),
     select: (applicationPath: string | null) => ipcRenderer.invoke('app-shortcut:select', applicationPath),

@@ -1,3 +1,5 @@
+import type { CaptureSettings, CaptureEntry, CaptureStatus } from './capture';
+
 export interface AppUpdateStatus {
   state: 'idle' | 'available' | 'downloading' | 'downloaded';
   version?: string;
@@ -127,6 +129,14 @@ export interface MicrophoneInputState {
 }
 
 export interface ElectronAPI {
+  capture: {
+    status(): Promise<CaptureStatus>;
+    configure(patch: Partial<CaptureSettings>): Promise<CaptureStatus>;
+    search(query: string, offset?: number): Promise<CaptureEntry[]>;
+    delete(id: number): Promise<void>;
+    audio(id: number): Promise<string | null>;
+    onChanged(callback: (status: CaptureStatus) => void): () => void;
+  };
   appShortcut: {
     getStatus(): Promise<import('./appShortcut').AppShortcutState>;
     select(applicationPath: string | null): Promise<import('./appShortcut').AppShortcutState>;

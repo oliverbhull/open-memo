@@ -1,3 +1,4 @@
+import type { CaptureStatus } from '../../shared/capture';
 import { app, Menu, Tray, nativeImage, clipboard, dialog } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -26,6 +27,16 @@ let lastTranscript: string | null = null;
 let mainWindow: BrowserWindow | null = null;
 let memoSttService: MemoSttService | null = null;
 let openMainWindowHandler: (() => void) | null = null;
+let captureStatus: CaptureStatus | undefined;
+let toggleCapture: (() => Promise<unknown>) | undefined;
+
+export function setCaptureTray(status: CaptureStatus, toggle: () => Promise<unknown>) {
+  if (captureStatus?.state === status.state && captureStatus.settings.enabled === status.settings.enabled) return;
+  captureStatus = status;
+  toggleCapture = toggle;
+  updateMenuState();
+}
+
 let changingHandsFreeMode = false;
 
 /** Apply the same setting and recorder changes from Settings and the tray. */
@@ -275,6 +286,11 @@ function openSettings() {
 export function updateMenuState() {
   if (!tray) return;
   
+  if (captureStatus) {
+    const label = { capturing: '● REC', starting: 'Starting…', stopping: 'Stopping…', error: 'Capture !', off: '' };
+    tray.setTitle(label[captureStatus.state]);
+  }
+
   // If menu is open, defer the update until it closes
   if (menuIsOpen) {
     pendingMenuUpdate = true;
@@ -356,6 +372,13 @@ export function updateMenuState() {
   const contextMenu = Menu.buildFromTemplate([
     { label: statusText, enabled: false },
     { label: 'Open Memo', click: () => openMainWindow() },
+    ...(captureStatus ? [{
+      label: captureStatus.settings.enabled ? 'Turn Capture Off' : 'Turn Capture On…',
+      enabled: captureStatus.state !== 'stopping',
+      click: () => {
+        void toggleCapture?.().catch(error => dialog.showErrorBox('Could not change Capture', String(error)));
+      },
+    }] : []),
     { label: 'Settings…', click: () => openSettings() },
     { type: 'separator' },
     {

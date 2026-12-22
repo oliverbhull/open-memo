@@ -92,6 +92,15 @@ impl TranscriptionEngine {
         }
     }
 
+    // None defers work while foreground audio is still being finalized.
+    pub fn try_capture(&mut self, pcm: &str) -> Option<Result<String>> {
+        match self {
+            Self::Worker(worker) if worker.session_active => None,
+            Self::Worker(worker) => Some(worker.capture(pcm)),
+            _ => Some(Err(Error("Capture requires Conomo".into()))),
+        }
+    }
+
     pub fn begin_live_stream(&mut self) -> Result<()> {
         match self {
             Self::Worker(engine) => engine.begin_live_stream(),
@@ -205,6 +214,24 @@ impl WorkerEngine {
             unavailable: false,
             streamed_input_samples: 0,
         })
+    }
+
+    fn capture(&mut self, pcm: &str) -> Result<String> {
+        if self.session_active || pcm.len() > 1_000_000 {
+            return Err(Error("Capture unavailable".into()));
+        }
+        match STANDARD.decode(pcm) {
+            Ok(bytes) if !bytes.is_empty() && bytes.len() % 2 == 0 => {}
+            _ => return Err(Error("Invalid capture audio".into())),
+        }
+        // The helper supplies 16 kHz mono PCM already. Bypass Fn's device resampler.
+        self.begin_live_stream()?;
+        let result = self.send_message(json!({"type": "audio", "pcm16le": pcm}))
+            .and_then(|_| self.finish_transcription(&[]));
+        if result.is_err() {
+            self.abort_live_stream();
+        }
+        result
     }
 
     fn begin_live_stream(&mut self) -> Result<()> {
@@ -411,6 +438,30 @@ mod tests {
             supported[index] = false;
             let error = validate_windows_cpu_features(supported).err().expect("Unsupported CPU must fail before loading models");
             assert!(error.to_string().contains(&format!("Missing CPU features: {name}.")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_waits_for_live_session_and_preserves_16khz_pcm() {
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (tx, responses) = mpsc::channel();
+        tx.send(r#"FINAL: {"processedText":"background"}"#.into()).unwrap();
+        let mut engine = TranscriptionEngine::Worker(WorkerEngine {
+            child, stdin, responses,
+            resampler: StreamingResampler::new(48_000, 16_000),
+            session_active: true, unavailable: false, streamed_input_samples: 0,
+        });
+        assert!(engine.try_capture("AQACAA==").is_none());
+        engine.abort_live_stream();
+        assert!(engine.try_capture("AA==").unwrap().is_err());
+        assert_eq!(engine.try_capture("AQACAA==").unwrap().unwrap(), "background");
+        for expected in [json!({"type":"abort"}), json!({"type":"start"}),
+                         json!({"type":"audio","pcm16le":"AQACAA=="}), json!({"type":"end"})] {
+            assert_eq!(serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap(), expected);
         }
     }
 

@@ -113,3 +113,42 @@ test('a bundled model startup failure reports the model error without microphone
   assert.equal(micErrors.length, 0);
   assert.match(errors[0], /included speech model could not start.*tokenizers/i);
 });
+
+test('Capture reuses dictation, isolates results and drains before stopping', async () => {
+  const { service, children, commands } = harness();
+  delete service.processLine;
+  await service.start();
+  service.updateReadiness({ hotkey: true, microphone: true, model: true });
+  const events = [];
+  const close = await service.openCapture({ mic: true, system: false }, event => events.push(event.type));
+  const child = children[0];
+  assert.equal(commands.at(-1), 'CAPTURE_START:1:0\n');
+  const send = line => child.stdout.emit('data', Buffer.from(line + '\n'));
+  send('CAPTURE_EVENT:{"type":"ready"}');
+  const result = service.transcribeCapture('AQACAA==');
+  assert.equal(commands.at(-1), 'CAPTURE_AUDIO:1:AQACAA==\n');
+  send('CAPTURE_RESULT:2:"stale"');
+  send('CAPTURE_RESULT:1:"background: speech"');
+  assert.equal(await result, 'background: speech');
+  const drain = close();
+  assert.equal(commands.at(-1), 'CAPTURE_STOP\n');
+  send('CAPTURE_EVENT:{"type":"utterance"}');
+  send('CAPTURE_EVENT:{"type":"stopped"}');
+  await drain;
+  send('CAPTURE_EVENT:{"type":"utterance"}');
+  assert.deepEqual(events, ['ready', 'utterance']);
+  assert.equal(children.length, 1);
+  child.emit('close', 0);
+});
+
+test('cancelling while waiting for dictation never starts capture', async () => {
+  const { service, children, commands } = harness();
+  await service.start();
+  const cancel = new AbortController();
+  const opening = service.openCapture({ mic: true, system: false }, () => {}, cancel.signal);
+  cancel.abort();
+  await assert.rejects(opening);
+  service.updateReadiness({ hotkey: true, microphone: true, model: true });
+  assert.equal(commands.some(command => command.startsWith('CAPTURE_START:')), false);
+  children[0].emit('close', 0);
+});

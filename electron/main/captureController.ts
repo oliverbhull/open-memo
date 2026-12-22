@@ -1,0 +1,87 @@
+import { captureForegroundApplicationContext } from './services/BrowserContextService';
+import { dialog, ipcMain, type BrowserWindow } from 'electron';
+import type { MemoSttService } from './services/MemoSttService';
+import type { CaptureSettings, CaptureStatus } from '../shared/capture';
+import { CaptureService } from './services/CaptureService';
+import { setCaptureTray } from './services/TrayService';
+
+export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder: () => MemoSttService | null) {
+  function recorder() {
+    const current = getRecorder();
+    if (!current) throw new Error('Complete dictation setup before enabling Capture.');
+    return current;
+  }
+  const service = new CaptureService(
+    async (settings, receive, signal) => {
+      let pending = Promise.resolve();
+      const stop = await recorder().openCapture(settings, event => {
+        if (event.type !== 'utterance') return receive(event);
+        const snapshot = captureForegroundApplicationContext().catch(() => undefined);
+        pending = pending.then(async () => {
+          const context = await snapshot;
+          if (context && context.appName === event.app) event.title = context.windowTitle || '';
+          receive(event);
+        });
+      }, signal);
+      return async () => { await stop(); await pending; };
+    },
+    changed,
+    pcm => recorder().transcribeCapture(pcm),
+  );
+  let closing = false;
+  let confirming = false;
+
+  function changed(status: CaptureStatus) {
+    if (closing) return;
+    setCaptureTray(status, () => configure({ enabled: !service.status().settings.enabled }));
+    const window = getWindow();
+    if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('capture:changed', status);
+    }
+  }
+
+  async function configure(patch: Partial<CaptureSettings>) {
+    if (closing || confirming) throw new Error('Capture is busy.');
+    const current = service.status().settings;
+    const next = { ...current, ...patch };
+    if (next.enabled && (!current.enabled || (next.mic && !current.mic) ||
+        (next.system && !current.system) || (next.saveAudio && !current.saveAudio))) {
+      confirming = true;
+      try {
+        const sources = [next.mic && 'your dictation microphone', next.system && 'system audio'].filter(Boolean).join(' and ');
+        const { response } = await dialog.showMessageBox({
+          type: 'question', message: 'Allow background capture?',
+          detail: `Memo will transcribe ${sources} while open, including after relaunch. It saves transcripts, app names and available window titles${next.saveAudio ? ', plus speech audio' : ''} locally. Get permission from everyone involved. Turn Capture off from the menu bar at any time.`,
+          buttons: ['Cancel', 'Allow Capture'], defaultId: 0, cancelId: 0,
+        });
+        if (response !== 1 || closing) return service.status();
+      } finally {
+        confirming = false;
+      }
+    }
+    return service.configure(patch);
+  }
+
+  function handle(channel: string, action: (...args: any[]) => unknown) {
+    ipcMain.handle('capture:' + channel, (event, ...args) => {
+      const window = getWindow();
+      if (closing || !window || window.isDestroyed() || event.sender !== window.webContents ||
+          event.senderFrame !== window.webContents.mainFrame) throw new Error('Capture unavailable.');
+      return action(...args);
+    });
+  }
+  handle('status', () => service.status());
+  handle('configure', configure);
+  handle('search', (query, offset) => service.search(query, offset));
+  handle('delete', id => service.delete(id));
+  handle('audio', id => service.audio(id));
+  changed(service.status());
+  return {
+    restart: (restart: () => Promise<void>) => service.withRecorderRestart(restart),
+    start: () => closing ? Promise.resolve() : service.start(),
+    shutdown: () => {
+      closing = true;
+      return service.shutdown();
+    },
+  };
+}
