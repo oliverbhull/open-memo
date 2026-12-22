@@ -29,7 +29,7 @@ function entryView(entry, query) {
   const label = row.querySelector('span');
   label.textContent = entry.app && entry.title && entry.title !== entry.app ? entry.app + ' · ' + entry.title : entry.app;
   if (label.textContent) label.title = 'Active window when captured: ' + label.textContent;
-  row.querySelector('time').textContent = date.format(entry.startedAt);
+  row.querySelector('time').textContent = (entry.id < 0 ? 'Live · ' : '') + date.format(entry.startedAt);
   const p = row.querySelector('p');
   let start = 0;
   if (query) {
@@ -50,6 +50,20 @@ window.addEventListener('DOMContentLoaded', () => {
   const main = find('main'), content = find('section'), search = find('input');
   const scroll = find('#scroll'), rows = find('#rows'), older = find('#older');
   const latest = find('#latest'), grip = find('#grip'), empty = find('#empty');
+  const live = find('#live');
+  let previews = [];
+  function showLive() {
+    // Keep finalized nodes (and their selections) intact. Browser scroll
+    // anchoring stays on the saved rows while the preview changes height.
+    const current = visible && search.hidden ? previews : [];
+    live.replaceChildren(...current.map(entry => entryView(entry, '')));
+    empty.hidden = !!(entries.length || current.length) || !find('#error').hidden;
+  }
+  ipc.on('feed:live', (_, batch) => {
+    if (!visible) return;
+    previews = batch.filter(entry => entry.id < 0);
+    showLive();
+  });
   let visible = false, compact, generation = 0, pending = false;
   let pointer = false, drag, scrolling = false, scrollTimer, debounce;
   let entries = [], query = '', loading = false;
@@ -89,7 +103,7 @@ window.addEventListener('DOMContentLoaded', () => {
       rows.append(entryView(e, query));
     }
     older.hidden = !hasMore;
-    empty.hidden = !!entries.length;
+    showLive();
     empty.textContent = query ? 'No matching captures' : 'No captures yet';
     find('aside').hidden = !query;
     find('aside').textContent = entries.length + (hasMore ? '+' : '') + ' results';
@@ -135,6 +149,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
   function searching(active) {
     search.hidden = !active;
+    showLive();
     ipc.send('feed:searching', active);
     if (active) {
       search.focus();
@@ -142,15 +157,7 @@ window.addEventListener('DOMContentLoaded', () => {
     } else {
       search.value = '';
       clearTimeout(debounce);
-      if (visible) {
-      // Never flash a previous query or a since-deleted recording on reopen.
-      rows.replaceChildren();
-      entries = [];
-      older.hidden = latest.hidden = find('aside').hidden = find('#error').hidden = true;
-      empty.hidden = false;
-      empty.textContent = 'Loading captures…';
-      refresh(false, true);
-    }
+      if (visible) refresh(false, true);
     }
   }
   search.oninput = () => {
@@ -216,6 +223,7 @@ window.addEventListener('DOMContentLoaded', () => {
     else {
       generation++;
       clearTimeout(scrollTimer);
+      previews = [];
       pointer = scrolling = pending = false;
       drag = undefined;
       interaction();

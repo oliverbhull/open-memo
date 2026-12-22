@@ -1,4 +1,4 @@
-import type { CaptureStatus } from '../shared/capture';
+import type { CaptureEntry, CaptureStatus } from '../shared/capture';
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppUpdateStatus,
@@ -40,6 +40,12 @@ const errorHandler = (_event: Electron.IpcRendererEvent, error: MemoSttError) =>
 // the ipcRenderer without exposing the entire object
 const electronAPI = {
   capture: {
+    live: () => ipcRenderer.invoke('capture:live'),
+    onLive: callback => {
+      const handler = (_event: Electron.IpcRendererEvent, entries: CaptureEntry[]) => callback(entries);
+      ipcRenderer.on('capture:live-changed', handler);
+      return () => { ipcRenderer.removeListener('capture:live-changed', handler); };
+    },
     status: () => ipcRenderer.invoke('capture:status'),
     configure: patch => ipcRenderer.invoke('capture:configure', patch),
     search: (query, offset = 0) => ipcRenderer.invoke('capture:search', query, offset),

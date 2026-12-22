@@ -1,6 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { CaptureEntry, CaptureSettings } from '../../shared/capture';
 
+// Apply only to Capture. Fn dictation must remain verbatim.
+export function ignoreCapture(text: string): boolean {
+  const words = text.trim().replace(/[\p{P}\s]+/gu, ' ').trim();
+  return !words || /^(?:yeah )*yeah$/i.test(words);
+}
+
 const defaults: CaptureSettings = {
   enabled: false, mic: true, system: true, saveAudio: false, retentionDays: 0, audioDays: 7,
 };
@@ -24,6 +30,7 @@ export interface Utterance {
 // Keep audio separate so transcript searches never scan megabytes of PCM.
 export class CaptureHistory {
   constructor(private db: DatabaseSync) {
+    db.function('capture_hidden', { deterministic: true }, text => Number(ignoreCapture(String(text))));
     db.exec(`
       PRAGMA foreign_keys=ON;
       PRAGMA secure_delete=ON;
@@ -65,9 +72,9 @@ export class CaptureHistory {
     if (typeof query !== 'string' || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid query.');
     const rows = this.db.prepare(`
       SELECT e.*, a.id IS NOT NULL AS hasAudio FROM entries e LEFT JOIN audio a ON a.id=e.id
-      WHERE ?='' OR instr(lower(e.text || char(10) || e.app || char(10) || e.title),lower(?))>0
+      WHERE (? OR NOT capture_hidden(e.text)) AND (?='' OR instr(lower(e.text || char(10) || e.app || char(10) || e.title),lower(?))>0)
       ORDER BY e.startedAt DESC, e.id DESC LIMIT 100 OFFSET ?
-    `).all(query.trim(), query.trim(), offset);
+    `).all(Number(query.trim().toLowerCase() === 'yeah'), query.trim(), query.trim(), offset);
     return rows.map(row => ({ ...row, hasAudio: !!row.hasAudio }) as CaptureEntry);
   }
 

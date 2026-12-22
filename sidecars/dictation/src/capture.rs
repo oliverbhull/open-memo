@@ -3,12 +3,14 @@
 #[path = "system_audio.rs"]
 mod system_audio;
 use crate::transcription_engine::StreamingResampler;
+#[cfg(not(test))]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     sync::{mpsc, Mutex},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +83,7 @@ pub fn start(mic: bool, system: bool) {
             }
             let now = Instant::now();
             if now >= tick {
+                gates[1].flush_if_idle(now);
                 emit(json!({"type":"levels","mic":gates[0].level(),"system":gates[1].level()}));
                 tick = now + interval;
             }
@@ -122,6 +125,13 @@ struct Gate {
     silence: usize,
     active: bool,
     peak: f32,
+    started_at: u64,
+    next_preview: usize,
+    #[cfg(test)]
+    previews: Vec<(u64, usize)>,
+    last_system_frame: Option<Instant>,
+    #[cfg(test)]
+    emitted: Vec<Vec<i16>>,
 }
 impl Gate {
     fn new(system: bool) -> Self {
@@ -133,11 +143,21 @@ impl Gate {
             silence: 0,
             active: false,
             peak: 0.0,
+            started_at: 0,
+            next_preview: 16000,
+            #[cfg(test)]
+            previews: vec![],
+            last_system_frame: None,
+            #[cfg(test)]
+            emitted: vec![],
         }
     }
     fn push(&mut self, pcm: &[i16], rate: u32) {
         if rate == 0 || pcm.is_empty() {
             return;
+        }
+        if self.system {
+            self.last_system_frame = Some(Instant::now());
         }
         if rate != self.rate {
             self.converter = StreamingResampler::new(rate, 16000);
@@ -149,6 +169,14 @@ impl Gate {
             let rms = crate::compute_rms(frame);
             self.peak = self.peak.max(rms);
             if rms > if self.system { 55.0 } else { 220.0 } {
+                if !self.active {
+                    self.started_at = (SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64)
+                        .saturating_sub((self.samples.len() / 16) as u64);
+                    self.next_preview = self.samples.len() - frame.len() + 16000;
+                }
                 self.active = true;
                 self.silence = 0;
             } else {
@@ -157,8 +185,24 @@ impl Gate {
             if !self.active {
                 let excess = self.samples.len().saturating_sub(4800);
                 self.samples.drain(..excess);
-            } else if self.silence >= 12800 || self.samples.len() >= 320000 {
+            } else if self.silence >= 12800 {
                 self.flush();
+            } else if self.samples.len() >= 92_800 {
+                // At 5.8s split at the quietest 20ms window between 5 and
+                // 5.6s. Keep at least 200ms, enough for even an immediate stop.
+                let index = self.samples[80_000..89_600]
+                    .chunks_exact(320)
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        crate::compute_rms(a).total_cmp(&crate::compute_rms(b))
+                    })
+                    .unwrap()
+                    .0;
+                self.send_prefix(80_000 + index * 320 + 160);
+                self.silence = self.silence.min(self.samples.len());
+            } else if self.samples.len() >= self.next_preview {
+                self.snapshot(self.samples.len(), true);
+                self.next_preview += 20000;
             }
         }
     }
@@ -168,18 +212,53 @@ impl Gate {
         ((rms - 150.0) / 4350.0).clamp(0.0, 1.0).powf(0.7)
     }
 
-    fn flush(&mut self) {
-        if self.active && self.samples.len() >= 1600 {
-            let (app, title) = crate::app_detection::get_application_context();
-            let started = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .saturating_sub((self.samples.len() / 16) as u128);
-            let bytes: Vec<u8> = self.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    fn flush_if_idle(&mut self, now: Instant) {
+        if self
+            .last_system_frame
+            .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(800))
+        {
+            self.flush();
+            self.last_system_frame = None;
+        }
+    }
+
+    fn snapshot(&mut self, count: usize, preview: bool) {
+        #[cfg(test)]
+        if preview {
+            self.previews.push((self.started_at, count));
+        } else {
+            self.emitted.push(self.samples[..count].to_vec());
+        }
+        #[cfg(not(test))]
+        {
+            let (app, title) = if preview {
+                (String::new(), String::new())
+            } else {
+                crate::app_detection::get_application_context()
+            };
+            let bytes: Vec<u8> = self.samples[..count]
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect();
             emit(
-                json!({"type":"utterance","source":if self.system{"system"}else{"mic"},"pcm":STANDARD.encode(bytes),"startedAt":started as u64,"app":app,"title":title}),
+                json!({"type":if preview{"preview"}else{"utterance"},"source":if self.system{"system"}else{"mic"},"pcm":STANDARD.encode(bytes),"startedAt":self.started_at,"app":app,"title":title}),
             );
+        }
+    }
+
+    fn send_prefix(&mut self, count: usize) {
+        self.snapshot(count, false);
+        self.samples.drain(..count);
+        self.started_at += (count / 16) as u64;
+        self.next_preview = 16000;
+    }
+
+    fn flush(&mut self) {
+        if self.system {
+            self.samples.extend(self.converter.push(&[], true));
+        }
+        if self.active && self.samples.len() >= 1600 {
+            self.send_prefix(self.samples.len());
         }
         self.samples.clear();
         self.active = false;
@@ -214,4 +293,58 @@ fn levels_are_independent_bounded_and_decay_without_callbacks() {
         mic.level();
     }
     assert_eq!(mic.level(), 0.0);
+}
+
+#[test]
+fn continuous_system_audio_splits_at_quiet_window_and_preserves_tail() {
+    let mut gate = Gate::new(true);
+    let mut pcm: Vec<i16> = (0..300_000).map(|i| 900 + (i % 321) as i16).collect();
+    pcm[83_200..83_520].fill(100);
+    gate.push(&pcm[..92_799], 16_000);
+    assert!(gate.emitted.is_empty());
+    gate.push(&pcm[92_799..92_800], 16_000);
+    assert_eq!(gate.emitted[0].len(), 83_360);
+    for part in pcm[92_800..].chunks(471) {
+        gate.push(part, 16_000);
+    }
+    gate.flush();
+    assert_eq!(gate.emitted.len(), 4);
+    assert_eq!(gate.emitted.concat(), pcm);
+}
+
+#[test]
+fn only_system_flushes_after_callback_gap() {
+    let mut gate = Gate::new(true);
+    let pcm = vec![880; 9600];
+    gate.push(&pcm, 16_000);
+    let last = gate.last_system_frame.unwrap();
+    gate.flush_if_idle(last + Duration::from_millis(799));
+    assert!(gate.emitted.is_empty());
+    gate.flush_if_idle(last + Duration::from_millis(800));
+    gate.flush_if_idle(last + Duration::from_secs(2));
+    assert_eq!(gate.emitted, vec![pcm]);
+    let mut mic = Gate::new(false);
+    mic.push(&vec![880; 48_000], 16_000);
+    mic.flush_if_idle(Instant::now() + Duration::from_secs(2));
+    assert!(mic.emitted.is_empty());
+}
+
+#[test]
+fn rolling_previews_share_segment_start_and_never_consume_samples() {
+    for system in [true, false] {
+        let mut gate = Gate::new(system);
+        let pcm = vec![880; 110_000];
+        gate.push(&pcm[..15999], 16000);
+        assert!(gate.previews.is_empty());
+        let start = gate.started_at;
+        gate.push(&pcm[15999..], 16000);
+        assert_eq!(gate.previews.len(), 5);
+        for (i, &(time, count)) in gate.previews[..4].iter().enumerate() {
+            assert_eq!(time, start);
+            assert!((16000 + i * 20000..16320 + i * 20000).contains(&count));
+        }
+        assert!(gate.previews[4].0 > start);
+        gate.flush();
+        assert_eq!(gate.emitted.concat(), pcm);
+    }
 }

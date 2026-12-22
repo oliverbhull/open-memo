@@ -38,6 +38,7 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
   const contents = panel.webContents;
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', event => event.preventDefault());
+  let live: CaptureEntry[] = [];
   let ready = false;
   let visible = false;
   let interacting = false;
@@ -63,6 +64,7 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
     contents.send('feed:reveal', {
       visible, compact: { x: compact.x - frame.x, width: compact.width, height: compact.height },
     });
+    if (open) contents.send('feed:live', live);
   }
 
   // Scope all history access to the dedicated local feed renderer.
@@ -102,5 +104,10 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
   void panel.loadFile(path.join(root, 'electron/renderer/capture-feed.html')).then(() => {
     ready = true;
   }).catch(() => { if (!panel.isDestroyed()) panel.destroy(); });
-  return () => { if (visible && !contents.isDestroyed()) contents.send('feed:changed'); };
+  return (entries?: CaptureEntry[]) => {
+    if (entries) live = entries;
+    if (!visible || contents.isDestroyed()) return;
+    if (entries) contents.send('feed:live', entries);
+    else contents.send('feed:changed');
+  };
 }

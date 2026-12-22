@@ -130,6 +130,8 @@ export interface MicrophoneInputState {
 
 export interface ElectronAPI {
   capture: {
+    live(): Promise<CaptureEntry[]>;
+    onLive(callback: (entries: CaptureEntry[]) => void): () => void;
     status(): Promise<CaptureStatus>;
     configure(patch: Partial<CaptureSettings>): Promise<CaptureStatus>;
     search(query: string, offset?: number): Promise<CaptureEntry[]>;

@@ -213,6 +213,12 @@ Conomo model with Fn dictation. If system audio is missing, check System Setting
 Privacy & Security → Screen & System Audio Recording. macOS can supply silence
 when access is denied. Speech detection can miss quiet speech.
 
+While you speak, the feed and Capture tab show provisional text. The shared
+offline recognizer decodes the growing clip after about a second and updates
+it roughly every 1.25 seconds. Fn has priority, so previews can pause during
+dictation. Only finalized clips enter history. Standalone “Yeah” responses
+are ignored. Search for `yeah` to review or delete older filtered clips.
+
 Capture stores transcripts, timestamps, source, active app and available window
 title in `capture/history.sqlite` under Memo’s local user data directory.
 Search by words, app or title. Transcripts are kept indefinitely by default.

@@ -89,6 +89,21 @@ const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 function CaptureHistory({ status }: { status: CaptureStatus }) {
   const [query, setQuery] = useState('');
   const [entries, setEntries] = useState<CaptureEntry[]>([]);
+  const [previews, setPreviews] = useState<CaptureEntry[]>([]);
+  useEffect(() => {
+    const api = window.electronAPI.capture;
+    let initial = true;
+    const unsubscribe = api.onLive(rows => {
+      initial = false;
+      setPreviews(rows);
+    });
+    // An arriving update supersedes an older in-flight snapshot.
+    api.live().then(rows => { if (initial) setPreviews(rows); }).catch(() => {
+      // A later live event can repopulate previews independently of history.
+    });
+    return () => { initial = false; unsubscribe(); };
+  }, []);
+  const live = query ? [] : previews.filter(row => row.id < 0);
   const [pages, setPages] = useState(1);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -135,7 +150,11 @@ function CaptureHistory({ status }: { status: CaptureStatus }) {
       setEntries([]);
     }} />
     {error && <p role="alert">{error}</p>}
-    {!entries.length && !error && <p role="status" className="settings-help">
+    {live.map(entry => <article className="settings-tile capture-live" key={entry.id}>
+      <span className="settings-help">Live · {entry.source === 'mic' ? 'Microphone' : 'System audio'} · {time.format(entry.startedAt)}</span>
+      <p>{entry.text}</p>
+    </article>)}
+    {!entries.length && !live.length && !error && <p role="status" className="settings-help">
       {loading ? 'Loading…' : query.trim() ? 'No matching captures.' : 'Your captured speech will appear here.'}
     </p>}
     {entries.map((entry, index) => {

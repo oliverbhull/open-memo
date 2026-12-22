@@ -135,3 +135,65 @@ test('a recorder restart drains first and resumes only while still enabled', asy
   assert.equal(service.status().state, 'off');
   assert.equal(order.at(-1), 'saved');
 });
+
+test('live previews coalesce behind Fn, never persist and cannot replace the final transcript', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'capture-live-'));
+  const { CaptureService } = load('CaptureService', {
+    electron: { app: { getPath: () => dir }, systemPreferences: { askForMediaAccess: async () => true } },
+  });
+  let emit, release;
+  const calls = [], frames = [];
+  const service = new CaptureService(async (_, receive) => {
+    emit = receive;
+    receive({ type: 'ready' });
+    return async () => {};
+  }, () => {}, async pcm => {
+    calls.push(pcm);
+    if (pcm === 'busy') await new Promise(resolve => { release = resolve; });
+    return pcm;
+  }, rows => frames.push(rows.map(row => row.text)));
+  t.after(async () => { await service.shutdown(); rmSync(dir, { recursive: true, force: true }); });
+  await service.configure({ enabled: true });
+  await wait(0);
+  const send = (pcm, type = 'preview', source = 'system') =>
+    emit({ type, source, startedAt: Date.now(), app: '', title: '', pcm });
+  send('busy');
+  await wait(0);
+  send('stale');
+  send('latest');
+  send('Yeah!', 'preview', 'mic');
+  release();
+  await wait(0);
+  assert.deepEqual(calls, ['busy', 'latest', 'Yeah!']);
+  assert.deepEqual(frames.at(-1), ['latest']);
+  assert.equal(service.live()[0].id, -2);
+  assert.equal(service.search('').length, 0);
+  send('busy');
+  await wait(0);
+  send('old preview');
+  send('Yeah, this works.', 'utterance');
+  send('Yeah, yeah.', 'utterance', 'mic');
+  release();
+  await wait(0);
+  assert.ok(!calls.includes('old preview'));
+  assert.deepEqual(frames.at(-1), []);
+  assert.deepEqual(service.search('').map(row => row.text), ['Yeah, this works.']);
+  send('uncommitted');
+  await wait(0);
+  await service.configure({ enabled: false });
+  assert.deepEqual(service.live(), []);
+  assert.equal(service.search('').length, 1);
+});
+
+test('standalone Yeah is hidden before paging without removing existing records', () => {
+  const { CaptureHistory } = load('CaptureHistory');
+  const db = new DatabaseSync(':memory:');
+  const history = new CaptureHistory(db);
+  const clip = { source: 'system', startedAt: Date.now(), app: 'Example', title: '', pcm: '' };
+  history.insert(clip, 'Yeah, proceed.', false);
+  for (let i = 0; i < 110; i++) history.insert(clip, i % 2 ? 'YEAH!' : '“yeah… yeah.”', false);
+  assert.deepEqual(history.search('').map(row => row.text), ['Yeah, proceed.']);
+  assert.equal(history.search('yeah').length, 100);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM entries').get().n, 111);
+  history.close();
+});

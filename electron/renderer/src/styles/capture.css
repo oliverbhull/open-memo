@@ -29,3 +29,5 @@
 .capture-history article p { user-select: text; white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
 .capture-history audio { width: 100%; height: 34px; }
 #settings-panel-capture [role='alert'] { color: #ffab65; font-size: 13px; line-height: 1.5; }
+.capture-history .capture-live { opacity: .7; overflow-anchor: none; }
+.capture-history .capture-live p { user-select: none; }

@@ -14,7 +14,9 @@
   #area { position: relative; flex: 1; min-height: 0; }
   #scroll { height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   article { margin: 0 14px; padding: 11px 0; }
-  article + article { border-top: 1px solid #ffffff22; }
+  #live { opacity: .7; overflow-anchor: none; }
+  #live p { user-select: none; cursor: default; }
+  #live:not(:empty) + #rows article:first-child, article + article { border-top: 1px solid #ffffff22; }
   header { display: flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 500; color: #ffffff99; margin-bottom: 5px; }
   header span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   svg, time { flex: none; }
@@ -38,6 +40,7 @@
     <div id="error" role="alert" hidden>Could not load captures.</div>
     <div id="area">
       <div id="scroll">
+        <div id="live"></div>
         <div id="rows"></div>
         <button hidden id="older">Load older captures</button>
       </div>

@@ -6,7 +6,10 @@ import path from 'node:path';
 
 let notch: BrowserWindow | undefined;
 
-let refreshFeed: (() => void) | undefined;
+let refreshFeed: ReturnType<typeof attachCaptureFeed> | undefined;
+export function updateLiveFeed(entries: import('../../shared/capture').CaptureEntry[]) {
+  refreshFeed?.(entries);
+}
 let revision = 0;
 
 // Use the same 58pt wings as Capture, measured from the actual AppKit cutout.

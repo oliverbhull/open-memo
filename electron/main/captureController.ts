@@ -1,4 +1,4 @@
-import { setCaptureNotch, updateCaptureNotch } from './services/CaptureNotch';
+import { setCaptureNotch, updateCaptureNotch, updateLiveFeed } from './services/CaptureNotch';
 import { captureForegroundApplicationContext } from './services/BrowserContextService';
 import { dialog, ipcMain, type BrowserWindow } from 'electron';
 import type { MemoSttService } from './services/MemoSttService';
@@ -20,6 +20,10 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
           if (!signal.aborted && !closing) updateCaptureNotch(event.mic, event.system);
           return;
         }
+        if (event.type === 'preview') {
+          pending = pending.then(() => { if (!signal.aborted) receive(event); });
+          return;
+        }
         if (event.type !== 'utterance') return receive(event);
         const snapshot = captureForegroundApplicationContext().catch(() => undefined);
         pending = pending.then(async () => {
@@ -32,6 +36,14 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
     },
     changed,
     pcm => recorder().transcribeCapture(pcm),
+    entries => {
+      if (closing) return;
+      updateLiveFeed(entries);
+      const window = getWindow();
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('capture:live-changed', entries);
+      }
+    },
   );
   let closing = false;
   let confirming = false;
@@ -76,6 +88,7 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
       return action(...args);
     });
   }
+  handle('live', () => service.live());
   handle('status', () => service.status());
   handle('configure', configure);
   handle('search', (query, offset) => service.search(query, offset));

@@ -1,8 +1,8 @@
 import { app, systemPreferences } from 'electron';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { CaptureSettings, CaptureStatus } from '../../shared/capture';
-import { CaptureHistory, validateSettings, type Utterance } from './CaptureHistory';
+import type { CaptureEntry, CaptureSettings, CaptureStatus } from '../../shared/capture';
+import { ignoreCapture, CaptureHistory, validateSettings, type Utterance } from './CaptureHistory';
 
 type Transcribe = (pcm: string) => Promise<string>;
 
@@ -13,6 +13,8 @@ class Session {
   private opening?: Promise<() => Promise<void>>;
   private drained = Promise.resolve();
   private pending = 0;
+  private previews = new Map<Utterance['source'], Utterance>();
+  private epochs = { mic: 0, system: 0 };
   private closed = false;
   private stopping = false;
   private timeout?: NodeJS.Timeout;
@@ -23,6 +25,7 @@ class Session {
     private transcribe: Transcribe,
     private ready: () => void,
     private fail: (message: string) => void,
+    private publish: (source: Utterance['source'], entry?: CaptureEntry) => void,
     private save: (audio: Utterance, text: string) => void,
   ) {}
 
@@ -43,6 +46,7 @@ class Session {
             clearTimeout(this.timeout);
             if (!this.stopping) this.ready();
           } else if (event?.type === 'utterance') this.enqueue(event);
+          else if (event?.type === 'preview') this.preview(event);
           else this.fail(event?.message || 'Recorder error.');
         }, this.cancel.signal);
       });
@@ -50,6 +54,34 @@ class Session {
     } catch {
       if (!this.stopping) this.fail('Unable to start the Capture recorder.');
     }
+  }
+
+  // At most one pending snapshot per channel. Fn owns the decoder while
+  // held. Replace obsolete snapshots instead of replaying them on release.
+  private preview(audio: Utterance): void {
+    const { source } = audio;
+    if (this.stopping || (source !== 'mic' && source !== 'system') || !this.settings[source]) return;
+    const queued = this.previews.has(source);
+    this.previews.set(source, audio);
+    if (queued) return;
+    const epoch = this.epochs[source];
+    this.drained = this.drained.then(async () => {
+      if (this.stopping || this.epochs[source] !== epoch) return;
+      const snapshot = this.previews.get(source);
+      this.previews.delete(source);
+      if (!snapshot) return;
+      try {
+        const text = await this.transcribe(snapshot.pcm);
+        if (this.stopping || this.epochs[source] !== epoch) return;
+        this.publish(source, ignoreCapture(text) ? undefined : {
+          source, id: source === 'mic' ? -1 : -2, startedAt: snapshot.startedAt,
+          app: snapshot.app, title: snapshot.title, text, hasAudio: false,
+        });
+      } catch {
+        // A preview is replaceable. The full clip still gets its final pass.
+        if (!this.stopping && this.epochs[source] === epoch) this.publish(source);
+      }
+    });
   }
 
   private enqueue(audio: Utterance): void {
@@ -61,16 +93,20 @@ class Session {
       this.fail('Transcription fell behind. Some speech could not be saved.');
       return;
     }
+    this.epochs[audio.source]++;
+    this.previews.delete(audio.source);
     this.pending++;
     this.drained = this.drained.then(async () => {
       const text = await this.transcribe(audio.pcm);
-      if (text) this.save(audio, text);
+      this.publish(audio.source);
+      if (!ignoreCapture(text)) this.save(audio, text);
     }).catch(() => this.fail('Unable to transcribe or save speech locally.'))
       .finally(() => { this.pending--; });
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.previews.clear();
     this.cancel.abort();
     clearTimeout(this.timeout);
     const close = await this.opening?.catch(() => undefined);
@@ -85,6 +121,12 @@ class Session {
 }
 
 export class CaptureService {
+  private liveRows = new Map<Utterance['source'], CaptureEntry>();
+
+  live(): CaptureEntry[] {
+    return [...this.liveRows.values()].sort((a, b) => b.startedAt - a.startedAt);
+  }
+
   private readonly history: CaptureHistory;
   private readonly maintenance: NodeJS.Timeout;
   private settings: CaptureSettings;
@@ -99,6 +141,7 @@ export class CaptureService {
     private openRecorder: OpenRecorder,
     private onChange: (value: CaptureStatus) => void,
     private transcribe: Transcribe,
+    private onLive: (entries: CaptureEntry[]) => void = () => {},
   ) {
     const dir = path.join(app.getPath('userData'), 'capture');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -152,6 +195,10 @@ export class CaptureService {
   private stop(): void {
     const session = this.session;
     this.session = undefined;
+    if (this.liveRows.size) {
+      this.liveRows.clear();
+      this.onLive([]);
+    }
     if (session) this.stopped = session.stop();
   }
 
@@ -180,6 +227,12 @@ export class CaptureService {
       else {
         this.session = new Session(this.openRecorder, next, this.transcribe,
           () => this.report('capturing'), message => this.fail(message),
+          (source, entry) => {
+            if (this.generation !== generation || this.quitting) return;
+            if (entry) this.liveRows.set(source, entry);
+            else if (!this.liveRows.delete(source)) return;
+            this.onLive(this.live());
+          },
           (audio, text) => {
             this.history.insert(audio, text, next.saveAudio);
             this.onChange(this.status());
