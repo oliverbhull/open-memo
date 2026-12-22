@@ -43,8 +43,15 @@ export const FOCUSED_PASTE_SCRIPT = `on run argv
       end if
     end if
     if documentURL is missing value then set documentURL to ""
+    set shouldSubmit to (item 1 of argv is "true")
+    if shouldSubmit then set pastePID to unix id of targetProcess
     keystroke "v" using command down
-    if item 1 of argv is "true" then key code 36
+    if shouldSubmit then
+      -- Editors can process clipboard insertion asynchronously.
+      delay 0.35
+      set currentProcess to first application process whose frontmost is true
+      if unix id of currentProcess is pastePID then key code 36
+    end if
   end tell
   set separator to ASCII character 30
   return "pasted" & separator & appName & separator & windowName & separator & bundleIdValue & separator & documentURL
