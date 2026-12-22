@@ -1,26 +1,57 @@
+import { execFile } from 'node:child_process';
 import { setNotchUnavailable } from './TrayService';
 import { app, BrowserWindow, screen } from 'electron';
 import path from 'node:path';
 
 let notch: BrowserWindow | undefined;
 
-function position() {
+let dictating = false;
+let revision = 0;
+
+export function setNotchDictation(active: boolean) {
+  dictating = active;
+  notch?.webContents.send('capture:dictating', active);
+}
+
+// Use the same 58pt wings as Capture, measured from the actual AppKit cutout.
+function position(camera?: { left: number; right: number; height: number }) {
   const display = screen.getAllDisplays().find(d => d.internal) ?? screen.getPrimaryDisplay();
   const { bounds, workArea } = display;
-  // Electron doesn't expose the physical camera cutout. Reserve its center
-  // on tall built-in displays and use a compact pill elsewhere.
-  const camera = display.internal && (workArea.y - bounds.y >= 30 || bounds.width / bounds.height < 1.58);
-  const width = camera ? 360 : 180;
+  if (display.internal && camera && camera.left > 0 && camera.right > 0 &&
+      camera.left + camera.right < bounds.width && camera.height > 0 && camera.height < 100) {
+    return {
+      x: Math.round(bounds.x + camera.left - 58),
+      y: bounds.y,
+      width: Math.round(bounds.width - camera.left - camera.right + 116),
+      height: Math.round(camera.height),
+    };
+  }
   return {
-    x: Math.round(bounds.x + (bounds.width - width) / 2),
-    y: camera ? bounds.y : workArea.y + 4,
-    width,
-    height: camera ? 32 : 24,
+    x: Math.round(bounds.x + bounds.width / 2 - 58), y: bounds.y,
+    width: 116, height: workArea.y - bounds.y || 24,
   };
 }
 
 function reposition() {
-  notch?.setBounds(position());
+  const win = notch;
+  if (!win) return;
+  const current = ++revision;
+  const root = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), '.build');
+  execFile(path.join(root, 'dictation', 'memo-dictation'), ['--notch-geometry'],
+    { timeout: 1500, encoding: 'utf8' }, (error, output) => {
+      if (current !== revision || win !== notch || win.isDestroyed()) return;
+      let camera;
+      try { if (!error) camera = JSON.parse(output); } catch { /* Standard menu bar */ }
+      const frame = position(camera);
+      win.setBounds(frame);
+      // A failed probe can put a standard menu-bar meter behind the camera.
+      // An explicit null means AppKit confirmed there is no cutout.
+      setNotchUnavailable(camera !== null && frame.width === 116);
+      if (!win.webContents.isLoading() && !win.isVisible()) {
+        win.showInactive();
+        setNotchDictation(dictating);
+      }
+    });
 }
 
 export function setCaptureNotch(active: boolean) {
@@ -62,12 +93,7 @@ export function setCaptureNotch(active: boolean) {
     screen.removeListener('display-metrics-changed', reposition);
   });
   win.webContents.once('render-process-gone', () => { if (!win.isDestroyed()) win.destroy(); });
-  win.once('ready-to-show', () => {
-    if (notch !== win) return;
-    win.showInactive();
-    setNotchUnavailable(false);
-  });
-  win.loadFile(path.join(root, 'electron/renderer/capture-notch.html')).catch(() => {
+  win.loadFile(path.join(root, 'electron/renderer/capture-notch.html')).then(reposition).catch(() => {
     if (!win.isDestroyed()) win.destroy();
   });
 }

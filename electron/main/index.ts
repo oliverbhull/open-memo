@@ -1,3 +1,4 @@
+import { setNotchDictation } from './services/CaptureNotch';
 import { setupCapture } from './captureController';
 import { VoiceAssistantService } from './services/VoiceAssistantService';
 import { VoiceAssistantRegistry } from './services/VoiceAssistantRegistry';
@@ -566,6 +567,7 @@ async function setupMemoSttService(): Promise<void> {
       if (isRecording) {
         isRecording = false;
         setRecordingState(false);
+        setNotchDictation(false);
         updateOverlayVisibility(false);
       }
     }
@@ -601,6 +603,7 @@ async function setupMemoSttService(): Promise<void> {
       // Before the overlay, whose window is recreated synchronously on each start.
       playDictationSound('start');
       setRecordingState(true);
+      setNotchDictation(true);
       updateOverlayVisibility(true);
     } else {
       logger.warn('[Main] Recording started event received but already recording');
@@ -614,6 +617,7 @@ async function setupMemoSttService(): Promise<void> {
       isRecording = false;
       playDictationSound('stop');
       setRecordingState(false);
+      setNotchDictation(false);
       updateOverlayVisibility(false);
     } else {
       logger.warn('[Main] Recording stopped event received but not recording');
@@ -644,6 +648,7 @@ async function setupMemoSttService(): Promise<void> {
       logger.warn('[Main] Recording state still set when processing failed, clearing it');
       isRecording = false;
       setRecordingState(false);
+      setNotchDictation(false);
       updateOverlayVisibility(false);
     }
   });

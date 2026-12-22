@@ -18,6 +18,8 @@ mod app_detection;
 mod audio_levels;
 #[cfg(target_os = "macos")]
 mod capture;
+#[cfg(target_os = "macos")]
+mod notch_geometry;
 use audio_levels::calculate_speech_audio_levels;
 mod parent_watchdog;
 mod transcription_engine;
@@ -574,6 +576,11 @@ fn calculate_rate_of_increase(history: &[(f32, f32)]) -> Option<f32> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if windows_commands::run()? { return Ok(()); }
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--notch-geometry") {
+        notch_geometry::print_insets();
+        return Ok(());
+    }
     parent_watchdog::start();
 
     // Permission probes intentionally exit before microphone/model startup so

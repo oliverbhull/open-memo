@@ -5,17 +5,16 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
   <title>Memo Capture</title>
   <style>
-    body { margin: 0; height: 100vh; display: flex; justify-content: space-between;
-      background: black; border-radius: 0 0 16px 16px; overflow: hidden; }
-    div { display: flex; gap: 2px; margin: 0 14px; align-items: center; color: #75ecc2; }
-    div + div { flex-direction: row-reverse; color: #9abaff; }
-    i { width: 2px; height: 2px; background: currentColor; border-radius: 2px; transition: height 75ms linear; }
-    @media (max-width: 200px) { body { border-radius: 14px; } }
-    @media (prefers-reduced-motion: reduce) { i { transition: none; } }
+    body { margin: 0; overflow: hidden; background: transparent; }
+    svg { display: block; width: 100vw; height: 100vh; }
+    g { fill: rgba(166,166,166,.45); }
+    g.dictating { fill: #00bbc7; }
   </style>
 </head>
 <body>
-  <div aria-label="Microphone"></div>
-  <div aria-label="System audio"></div>
+  <svg xmlns="http://www.w3.org/2000/svg" aria-label="Capture waveform">
+    <path fill="black"/>
+    <g></g>
+  </svg>
 </body>
 </html>

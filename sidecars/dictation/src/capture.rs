@@ -122,7 +122,6 @@ struct Gate {
     silence: usize,
     active: bool,
     peak: f32,
-    displayed: f32,
 }
 impl Gate {
     fn new(system: bool) -> Self {
@@ -134,7 +133,6 @@ impl Gate {
             silence: 0,
             active: false,
             peak: 0.0,
-            displayed: 0.0,
         }
     }
     fn push(&mut self, pcm: &[i16], rate: u32) {
@@ -164,16 +162,10 @@ impl Gate {
             }
         }
     }
-    // Log-scale the strongest frame since the previous tick. Decay even
-    // when a device suspends callbacks entirely during silence.
+    // Capture's WaveformInput.meterLevel curve. The renderer owns decay.
     fn level(&mut self) -> f32 {
-        let normalized = ((self.peak / 32.0).max(1.0).log10() / 3.0).min(1.0);
-        self.peak = 0.0;
-        self.displayed = normalized.max(self.displayed * 0.75);
-        if self.displayed < 0.001 {
-            self.displayed = 0.0;
-        }
-        self.displayed
+        let rms = std::mem::take(&mut self.peak);
+        ((rms - 150.0) / 4350.0).clamp(0.0, 1.0).powf(0.7)
     }
 
     fn flush(&mut self) {
@@ -216,7 +208,7 @@ fn levels_are_independent_bounded_and_decay_without_callbacks() {
     assert_eq!(system.level(), 0.0);
     system.push(&[1000; 320], 16000);
     let level = system.level();
-    assert!(level > 0.0 && level < 1.0);
+    assert!((level - (850.0_f32 / 4350.0).powf(0.7)).abs() < 1e-5);
     assert!(system.level() < level);
     for _ in 0..25 {
         mic.level();
