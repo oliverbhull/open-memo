@@ -1,4 +1,5 @@
 import { ToggleTile } from './ToggleTile';
+import { McpSetup } from './McpSetup';
 import { CaptureControls, CapturePanel, useCaptureStatus } from './CapturePanel';
 import React, { useState, useEffect, useRef } from 'react';
 import { useTheme } from '../context/ThemeContext';
@@ -747,6 +748,7 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
                   </div>
                 </section>
               </SettingsGroup>
+              {window.electronAPI.platform === 'darwin' && activeSection === 'general' && <McpSetup />}
             </section>
             <section id="settings-panel-writing" className="settings-panel settings-stack" aria-label="Writing" hidden={activeSection !== 'writing'}>
               <div className="settings-grid">

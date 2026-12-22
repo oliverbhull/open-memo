@@ -171,6 +171,7 @@
       "package.json"
     ],
     "extraResources": [
+      { "from": "runtimes/mcp/open_memo.py", "to": "mcp/open_memo.py" },
       {
         "from": ".build/dictation/",
         "to": "dictation",

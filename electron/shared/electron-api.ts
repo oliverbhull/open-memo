@@ -130,6 +130,7 @@ export interface MicrophoneInputState {
 
 export interface ElectronAPI {
   capture: {
+    mcp(): Promise<{ command: string; args: string[] }>;
     setPreviewVisible(visible: boolean): Promise<void>;
     live(): Promise<CaptureEntry[]>;
     onLive(callback: (entries: CaptureEntry[]) => void): () => void;

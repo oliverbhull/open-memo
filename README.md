@@ -233,6 +233,31 @@ recording and finishes pending transcription. It preserves existing history.
 Capture uses local Conomo recognition and does not send entries to Groq or
 an assistant.
 
+### Connect to chat on Mac
+
+Open **General → Connect to chat (MCP)**. Choose **Copy Codex command**, run it
+in Terminal and start a new session. For another local stdio client, choose
+**Copy JSON** and add the `open-memo` entry to its MCP servers. Copy again if
+you move Memo. Disconnect by removing the server from your client.
+
+The read-only server runs on demand. A connected client can read saved text,
+timestamps, sources and IDs even while Capture is off. It can send results to
+a model provider. Only connect clients you trust. The server has no network
+listener and exposes no audio, window titles or app context.
+
+Try “Find my dictated ideas about onboarding from the past seven days” or
+“Find yesterday’s afternoon calls and summarize decisions from the second one.”
+Search uses literal phrases. Sessions group speech separated by less than ten
+minutes by default. They can include unrelated speech or split a single call.
+
+- `find_sessions` returns time windows and source counts. Adjust `gapMinutes` to change grouping.
+- `search_memos` returns newest matches first. `read_window` returns speech in chronological order.
+  Specify `hours` (default 24) or an inclusive `start` and exclusive `end` up to 366 days apart.
+  Unzoned dates use the Mac’s local time. Use the returned boundaries with `nextOffset` for stable paging.
+- The default combines Home dictation, microphone and system audio. Use `source` to narrow
+  to `dictation`, `mic`, `system`, `capture` or raw `captured_dictation` copies.
+- `get_memo` retrieves a transcript by ID, with character offsets for long text.
+
 ### Permissions
 
 | Permission | Why Memo needs it |

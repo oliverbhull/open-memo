@@ -1,6 +1,7 @@
 import { isCaptureFeedVisible, setCaptureNotch, updateCaptureNotch, updateLiveFeed } from './services/CaptureNotch';
 import { captureForegroundApplicationContext } from './services/BrowserContextService';
-import { dialog, ipcMain, type BrowserWindow } from 'electron';
+import path from 'node:path';
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
 import type { MemoSttService } from './services/MemoSttService';
 import type { CaptureSettings, CaptureStatus } from '../shared/capture';
 import { CaptureService } from './services/CaptureService';
@@ -104,6 +105,13 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
   handle('preview-visible', visible => {
     previewWindow = visible === true ? getWindow() : null;
     syncPreviews();
+  });
+  handle('mcp', () => {
+    const base = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), '.build');
+    return {
+      command: path.join(base, 'conomo/device-runtime/bin/python3.12'),
+      args: ['-IB', path.join(app.isPackaged ? base : path.join(app.getAppPath(), 'runtimes'), 'mcp/open_memo.py')],
+    };
   });
   handle('live', () => service.live());
   handle('status', () => service.status());
