@@ -197,3 +197,45 @@ test('standalone Yeah is hidden before paging without removing existing records'
   assert.equal(db.prepare('SELECT count(*) AS n FROM entries').get().n, 111);
   history.close();
 });
+
+test('Fn history reuses the recognized text once, independent of ambient and system decoding', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'capture-fn-'));
+  const { CaptureService } = load('CaptureService', {
+    electron: { app: { getPath: () => dir }, systemPreferences: { askForMediaAccess: async () => true } },
+  });
+  const decoded = [];
+  let emit;
+  const service = new CaptureService(async (_, receive) => {
+    emit = receive;
+    receive({ type: 'ready' });
+    return async () => {};
+  }, () => {}, async pcm => { decoded.push(pcm); return 'ambient ' + pcm; });
+  t.after(async () => { await service.shutdown(); rmSync(dir, { recursive: true, force: true }); });
+  await service.configure({ enabled: true });
+  await wait(0);
+  const clip = { source: 'mic', app: 'Notes', title: '', startedAt: Date.now(), pcm: 'AQACAA==' };
+  const fn = { ...clip, type: 'dictation', recordingId: 'test-1', text: 'Spoken once.' };
+  emit({ ...clip, type: 'utterance', pcm: 'before' });
+  emit(fn);
+  emit(fn);
+  emit({ ...clip, type: 'utterance', source: 'system', pcm: 'speaker' });
+  emit({ ...clip, type: 'utterance', pcm: 'after' });
+  await wait(0);
+  assert.deepEqual(decoded, ['before', 'speaker', 'after']);
+  const rows = service.search('Spoken once.');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].source, 'dictation');
+  assert.equal(rows[0].hasAudio, false);
+  const previous = emit;
+  await service.configure({ mic: false, saveAudio: true });
+  await wait(0);
+  previous({ ...fn, recordingId: 'late' });
+  emit({ ...fn, recordingId: 'mic-off' });
+  assert.equal(service.search('Spoken once.').length, 1);
+  await service.configure({ mic: true });
+  await wait(0);
+  emit({ ...fn, recordingId: 'test-2', text: 'With audio.' });
+  const saved = service.search('With audio.')[0];
+  assert.equal(Buffer.from(service.audio(saved.id), 'base64').subarray(44).toString('base64'), clip.pcm);
+  assert.equal(decoded.length, 3);
+});

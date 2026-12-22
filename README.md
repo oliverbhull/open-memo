@@ -213,7 +213,12 @@ Conomo model with Fn dictation. If system audio is missing, check System Setting
 Privacy & Security → Screen & System Audio Recording. macOS can supply silence
 when access is denied. Speech detection can miss quiet speech.
 
-While you speak, the feed and Capture tab show provisional text. The shared
+While Fn is held or locked, only dictation transcribes the microphone. If
+Capture’s microphone stays enabled through completion, Capture saves the raw
+transcript once as **Dictation**. Optional audio saving applies to dictations up to 25 minutes long.
+System audio continues recording during dictation.
+
+For background speech, the feed and Capture tab show provisional text. The shared
 offline recognizer decodes the growing clip after about a second and updates
 it roughly every 1.25 seconds. Fn has priority, so previews can pause during
 dictation. Only finalized clips enter history. Standalone “Yeah” responses

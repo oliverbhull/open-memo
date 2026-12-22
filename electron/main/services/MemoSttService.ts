@@ -637,7 +637,7 @@ export class MemoSttService extends EventEmitter {
     }
   }
 
-  async openCapture(settings: { mic: boolean; system: boolean }, receive: (event: any) => void, signal?: AbortSignal) {
+  async openCapture(settings: { mic: boolean; system: boolean; saveAudio: boolean }, receive: (event: any) => void, signal?: AbortSignal) {
     const child = this.process;
     if (!child?.stdin || this.status !== 'running') throw new Error('Dictation is unavailable.');
     await this.waitUntilReady(60_000, signal);
@@ -663,6 +663,7 @@ export class MemoSttService extends EventEmitter {
     };
     child.once('close', disconnected);
     this.on('captureEvent', event);
+    child.stdin.write(settings.mic && settings.saveAudio ? 'CAPTURE_SAVE_AUDIO:1\n' : 'CAPTURE_SAVE_AUDIO:0\n');
     child.stdin.write(`CAPTURE_START:${+settings.mic}:${+settings.system}\n`);
     return async () => {
       if (finished) return;

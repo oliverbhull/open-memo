@@ -84,6 +84,7 @@ export function CapturePanel({ status, error, busy, configure }: ReturnType<type
 }
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
+const sourceNames = { mic: 'Microphone', system: 'System audio', dictation: 'Dictation' };
 const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 
 function CaptureHistory({ status }: { status: CaptureStatus }) {
@@ -163,7 +164,7 @@ function CaptureHistory({ status }: { status: CaptureStatus }) {
     }} />
     {error && <p role="alert">{error}</p>}
     {live.map(entry => <article className="settings-tile capture-live" key={entry.id}>
-      <span className="settings-help">Live · {entry.source === 'mic' ? 'Microphone' : 'System audio'} · {time.format(entry.startedAt)}</span>
+      <span className="settings-help">Live · {sourceNames[entry.source]} · {time.format(entry.startedAt)}</span>
       <p>{entry.text}</p>
     </article>)}
     {!entries.length && !live.length && !error && <p role="status" className="settings-help">
@@ -176,7 +177,7 @@ function CaptureHistory({ status }: { status: CaptureStatus }) {
         {(!previous || date !== day.format(previous.startedAt)) && <h3>{date}</h3>}
         <article className="settings-tile">
           <div className="settings-tile__top settings-help">
-            <span>{time.format(entry.startedAt)} · {entry.source === 'mic' ? 'Microphone' : 'System audio'}
+            <span>{time.format(entry.startedAt)} · {sourceNames[entry.source]}
               {entry.app && ' · ' + entry.app}{entry.title && ' · ' + entry.title}</span>
             {entry.hasAudio && <button className="settings-button" onClick={() => setPlaying(playing === entry.id ? undefined : entry.id)}>
               {playing === entry.id ? 'Close' : 'Play'}

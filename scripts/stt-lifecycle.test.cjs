@@ -123,9 +123,13 @@ test('Capture reuses dictation, isolates results and drains before stopping', as
   const events = [];
   const close = await service.openCapture({ mic: true, system: false }, event => events.push(event.type));
   const child = children[0];
+  assert.equal(commands.at(-2), 'CAPTURE_SAVE_AUDIO:0\n');
   assert.equal(commands.at(-1), 'CAPTURE_START:1:0\n');
   const send = line => child.stdout.emit('data', Buffer.from(line + '\n'));
   send('CAPTURE_EVENT:{"type":"ready"}');
+  const before = commands.length;
+  send('CAPTURE_EVENT:{"type":"dictation","recordingId":"fn1","source":"mic","text":"test"}');
+  assert.equal(commands.length, before);
   service.setCapturePreviews(false);
   service.setCapturePreviews(true);
   assert.deepEqual(commands.slice(-2), ['CAPTURE_PREVIEWS:0\n', 'CAPTURE_PREVIEWS:1\n']);
@@ -140,7 +144,14 @@ test('Capture reuses dictation, isolates results and drains before stopping', as
   send('CAPTURE_EVENT:{"type":"stopped"}');
   await drain;
   send('CAPTURE_EVENT:{"type":"utterance"}');
-  assert.deepEqual(events, ['ready', 'utterance']);
+  assert.deepEqual(events, ['ready', 'dictation', 'utterance']);
+  for (const mic of [true, false]) {
+    const stop = await service.openCapture({ mic, system: true, saveAudio: true }, () => {});
+    assert.equal(commands.at(-2), 'CAPTURE_SAVE_AUDIO:' + Number(mic) + '\n');
+    const done = stop();
+    send('CAPTURE_EVENT:{"type":"stopped"}');
+    await done;
+  }
   assert.equal(children.length, 1);
   child.emit('close', 0);
 });

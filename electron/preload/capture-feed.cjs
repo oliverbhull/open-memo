@@ -21,11 +21,13 @@ function entryView(entry, query) {
   const row = document.createElement('article');
   row.dataset.id = String(entry.id);
   const speaker = entry.source === 'system';
-  const icon = speaker ? 'M1 6H4L8 2V14L4 10H1ZM10 5Q13 8 10 11M12 3Q17 8 12 13'
+  const dictation = entry.source === 'dictation';
+  const icon = dictation ? 'M1 3H15V13H1ZM3 6H4M6 6H7M9 6H10M12 6H13M3 8H4M6 8H7M9 8H10M12 8H13M5 10.5H11'
+    : speaker ? 'M1 6H4L8 2V14L4 10H1ZM10 5Q13 8 10 11M12 3Q17 8 12 13'
     : 'M5.5 4a2.5 2.5 0 0 1 5 0V8a2.5 2.5 0 0 1-5 0ZM3 8a5 5 0 0 0 10 0M8 13V15M5 15H11';
   // Keep transcripts and window titles out of HTML markup.
   row.innerHTML = `<header><svg width="11" height="11" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" fill="none">
-    <title>${speaker ? 'Speaker' : 'Microphone'} audio</title><path d="${icon}"/></svg><span></span><time></time></header><p></p>`;
+    <title>${dictation ? 'Dictation' : speaker ? 'Speaker' : 'Microphone'} audio</title><path d="${icon}"/></svg><span></span><time></time></header><p></p>`;
   const label = row.querySelector('span');
   label.textContent = entry.app && entry.title && entry.title !== entry.app ? entry.app + ' · ' + entry.title : entry.app;
   if (label.textContent) label.title = 'Active window when captured: ' + label.textContent;

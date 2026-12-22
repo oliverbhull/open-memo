@@ -2,7 +2,7 @@ import { app, systemPreferences } from 'electron';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { CaptureEntry, CaptureSettings, CaptureStatus } from '../../shared/capture';
-import { ignoreCapture, CaptureHistory, validateSettings, type Utterance } from './CaptureHistory';
+import { ignoreCapture, CaptureHistory, validateSettings, type SavedClip, type Utterance } from './CaptureHistory';
 
 type Transcribe = (pcm: string) => Promise<string>;
 
@@ -13,6 +13,7 @@ class Session {
   private opening?: Promise<() => Promise<void>>;
   private drained = Promise.resolve();
   private pending = 0;
+  private dictations = new Set<string>();
   private previews = new Map<Utterance['source'], Utterance>();
   private epochs = { mic: 0, system: 0 };
   private closed = false;
@@ -26,7 +27,7 @@ class Session {
     private ready: () => void,
     private fail: (message: string) => void,
     private publish: (source: Utterance['source'], entry?: CaptureEntry) => void,
-    private save: (audio: Utterance, text: string) => void,
+    private save: (audio: SavedClip, text: string) => void,
   ) {}
 
   async launch(): Promise<void> {
@@ -46,6 +47,7 @@ class Session {
             clearTimeout(this.timeout);
             if (!this.stopping) this.ready();
           } else if (event?.type === 'utterance') this.enqueue(event);
+          else if (event?.type === 'dictation') this.reuseDictation(event);
           else if (event?.type === 'preview') this.preview(event);
           else this.fail(event?.message || 'Recorder error.');
         }, this.cancel.signal);
@@ -53,6 +55,24 @@ class Session {
       await this.opening;
     } catch {
       if (!this.stopping) this.fail('Unable to start the Capture recorder.');
+    }
+  }
+
+  // The native recorder has already decoded these samples for Fn. This
+  // event is history-only and must never run paste, cleanup or ASR again.
+  private reuseDictation(event: Utterance & { recordingId: string; text: string }) {
+    if (!this.settings.mic || event.source !== 'mic' || !event.recordingId ||
+        this.dictations.has(event.recordingId) || typeof event.text !== 'string' ||
+        ignoreCapture(event.text)) return;
+    this.dictations.add(event.recordingId);
+    if (this.dictations.size > 256) this.dictations.delete(this.dictations.values().next().value!);
+    try {
+      this.save({
+        source: 'dictation', startedAt: event.startedAt, app: event.app, title: event.title,
+        pcm: this.settings.saveAudio ? event.pcm : '',
+      }, event.text);
+    } catch {
+      this.fail('Unable to save dictation to Capture history.');
     }
   }
 

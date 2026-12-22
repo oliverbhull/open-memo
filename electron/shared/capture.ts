@@ -13,7 +13,7 @@ export interface CaptureStatus {
 }
 export interface CaptureEntry {
   id: number;
-  source: 'mic' | 'system';
+  source: 'mic' | 'system' | 'dictation';
   startedAt: number;
   app: string;
   title: string;

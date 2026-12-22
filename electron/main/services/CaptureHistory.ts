@@ -27,6 +27,8 @@ export interface Utterance {
   title: string;
 }
 
+export type SavedClip = Omit<Utterance, 'source'> & { source: CaptureEntry['source'] };
+
 // Keep audio separate so transcript searches never scan megabytes of PCM.
 export class CaptureHistory {
   constructor(private db: DatabaseSync) {
@@ -54,11 +56,11 @@ export class CaptureHistory {
     this.db.prepare('INSERT OR REPLACE INTO settings VALUES(1,?)').run(JSON.stringify(validateSettings(settings)));
   }
 
-  insert({ source, startedAt, app, title, pcm }: Utterance, text: string, saveAudio: boolean): void {
+  insert({ source, startedAt, app, title, pcm }: SavedClip, text: string, saveAudio: boolean): void {
     const { lastInsertRowid } = this.db.prepare(
       'INSERT INTO entries(source,startedAt,app,title,text) VALUES(?,?,?,?,?)'
     ).run(source, startedAt, app, title, text);
-    if (saveAudio) this.db.prepare('INSERT INTO audio VALUES(?,?)').run(lastInsertRowid, Buffer.from(pcm, 'base64'));
+    if (saveAudio && pcm) this.db.prepare('INSERT INTO audio VALUES(?,?)').run(lastInsertRowid, Buffer.from(pcm, 'base64'));
   }
 
   prune({ retentionDays, audioDays }: CaptureSettings): void {

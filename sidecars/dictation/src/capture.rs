@@ -3,12 +3,11 @@
 #[path = "system_audio.rs"]
 mod system_audio;
 use crate::transcription_engine::StreamingResampler;
-#[cfg(not(test))]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -36,15 +35,130 @@ impl Meter {
 }
 
 static OVERFLOW: AtomicBool = AtomicBool::new(false);
-type Frame = (bool, Vec<i16>, u32);
-static MIC: Mutex<Option<mpsc::SyncSender<Frame>>> = Mutex::new(None);
+enum Frame {
+    Audio(bool, Vec<i16>, u32),
+    Meter(f32),
+    Boundary,
+    Dictation(serde_json::Value),
+}
+impl Frame {
+    fn process(self, gates: &mut [Gate; 2]) {
+        match self {
+            Self::Audio(system, data, rate) => gates[system as usize].push(&data, rate),
+            Self::Meter(rms) => gates[0].peak = gates[0].peak.max(rms),
+            Self::Boundary => {
+                gates[0].flush();
+                gates[0] = Gate::new(false);
+            }
+            Self::Dictation(event) => emit(event),
+        }
+    }
+}
+
+struct Input {
+    tx: mpsc::SyncSender<Frame>,
+    save: bool,
+}
+impl Input {
+    fn enqueue(&self, frame: Frame) {
+        if self.tx.try_send(frame).is_err() {
+            OVERFLOW.store(true, Ordering::Release);
+        }
+    }
+}
+// Suppression belongs to the physical hold, not the capture session. It
+// survives stop/start, including a start halfway through a hold.
+struct Mic {
+    input: Option<Arc<Input>>,
+    suppressed: bool,
+}
+static MIC: Mutex<Mic> = Mutex::new(Mic {
+    input: None,
+    suppressed: false,
+});
 static SESSION: Mutex<Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>> = Mutex::new(None);
+static SAVE: AtomicBool = AtomicBool::new(false);
+pub fn set_save(enabled: bool) {
+    SAVE.store(enabled, Ordering::Relaxed);
+}
 
 pub fn submit(samples: &[i16], rate: u32) {
     if let Ok(slot) = MIC.try_lock() {
-        if let Some(tx) = slot.as_ref() {
-            if tx.try_send((false, samples.to_vec(), rate)).is_err() {
-                OVERFLOW.store(true, Ordering::Release);
+        if let Some(input) = slot.input.as_ref() {
+            input.enqueue(if slot.suppressed {
+                Frame::Meter(crate::compute_rms(samples))
+            } else {
+                Frame::Audio(false, samples.to_vec(), rate)
+            });
+        }
+    }
+}
+
+// A weak reference never keeps an old session alive across stop/start.
+pub struct Ticket {
+    input: Weak<Input>,
+    started_at: u64,
+}
+pub fn begin_manual() -> Option<Ticket> {
+    let mut slot = MIC.lock().unwrap();
+    slot.suppressed = true;
+    let input = slot.input.as_ref()?;
+    input.enqueue(Frame::Boundary);
+    Some(Ticket {
+        input: Arc::downgrade(input),
+        started_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+    })
+}
+
+pub fn end_manual() {
+    let mut slot = MIC.lock().unwrap();
+    if std::mem::take(&mut slot.suppressed) {
+        if let Some(input) = &slot.input {
+            input.enqueue(Frame::Boundary);
+        }
+    }
+}
+
+impl Ticket {
+    // Runs on the existing transcription thread after FINAL and engine unlock.
+    pub fn finish(
+        self,
+        recording_id: String,
+        app: String,
+        title: String,
+        text: String,
+        samples: Vec<i16>,
+        rate: u32,
+    ) {
+        let Some(save) = self.input.upgrade().map(|input| input.save) else {
+            return;
+        };
+        // Leave room for text and JSON within the 64 MiB sidecar line limit.
+        let oversized = samples.len() > rate as usize * 60 * 25;
+        if save && oversized {
+            eprintln!("[Capture] Dictation over 25 minutes, saving transcript only");
+        }
+        let pcm = if save && !oversized {
+            let mono = StreamingResampler::new(rate, 16000).push(&samples, true);
+            STANDARD.encode(
+                mono.iter()
+                    .flat_map(|s| s.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            String::new()
+        };
+        let event = json!({"type":"dictation","source":"mic","startedAt":self.started_at,
+            "recordingId":recording_id,"app":app,"title":title,"text":text,"pcm":pcm});
+        // Queue under the session lock so stop drains accepted events before
+        // "stopped", and stop during resampling invalidates this result.
+        let slot = MIC.lock().unwrap();
+        if let Some(input) = slot.input.as_ref() {
+            if self.input.ptr_eq(&Arc::downgrade(input)) {
+                input.enqueue(Frame::Dictation(event));
             }
         }
     }
@@ -61,7 +175,10 @@ pub fn start(mic: bool, system: bool) {
     let (tx, rx) = mpsc::sync_channel::<Frame>(256);
     let (halt, stop) = mpsc::channel();
     if mic {
-        *MIC.lock().unwrap() = Some(tx.clone());
+        MIC.lock().unwrap().input = Some(Arc::new(Input {
+            tx: tx.clone(),
+            save: SAVE.swap(false, Ordering::Relaxed),
+        }));
     }
     let handle = thread::spawn(move || {
         let (notify, status) = mpsc::channel();
@@ -69,7 +186,10 @@ pub fn start(mic: bool, system: bool) {
         let tap = if system {
             Some(thread::spawn(move || {
                 system_audio::run(tap_stop, notify, move |data, rate| {
-                    if tx.try_send((true, data.to_vec(), rate)).is_err() {
+                    if tx
+                        .try_send(Frame::Audio(true, data.to_vec(), rate))
+                        .is_err()
+                    {
                         OVERFLOW.store(true, Ordering::Release);
                     }
                 })
@@ -113,7 +233,7 @@ pub fn start(mic: bool, system: bool) {
                 tick = now + interval;
             }
             match rx.recv_timeout(tick.saturating_duration_since(now)) {
-                Ok((source, data, rate)) => gates[source as usize].push(&data, rate),
+                Ok(frame) => frame.process(&mut gates),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     thread::sleep(Duration::from_millis(20))
                 }
@@ -124,8 +244,8 @@ pub fn start(mic: bool, system: bool) {
         if let Some(tap) = tap {
             let _ = tap.join();
         }
-        for (source, data, rate) in rx.try_iter() {
-            gates[source as usize].push(&data, rate);
+        for frame in rx.try_iter() {
+            frame.process(&mut gates);
         }
         for gate in &mut gates {
             gate.flush();
@@ -134,7 +254,8 @@ pub fn start(mic: bool, system: bool) {
     *slot = Some((halt, handle));
 }
 pub fn stop() {
-    *MIC.lock().unwrap() = None;
+    SAVE.store(false, Ordering::Relaxed);
+    MIC.lock().unwrap().input = None;
     if let Some((halt, handle)) = SESSION.lock().unwrap().take() {
         let _ = halt.send(());
         let _ = handle.join();
@@ -413,4 +534,82 @@ fn quiet_meter_sends_tail_then_heartbeat_and_resumes_on_either_source() {
         }
         assert!(meter.should_send(mic, system));
     }
+}
+
+#[test]
+fn manual_boundary_suppresses_even_across_session_changes_and_only_reuses_valid_finals() {
+    fn install(save: bool) -> mpsc::Receiver<Frame> {
+        let (tx, rx) = mpsc::sync_channel(32);
+        MIC.lock().unwrap().input = Some(Arc::new(Input { tx, save }));
+        rx
+    }
+    fn finish(ticket: Ticket) {
+        ticket.finish(
+            "r".into(),
+            "app".into(),
+            "title".into(),
+            "raw".into(),
+            vec![400; 4800],
+            48000,
+        );
+    }
+    let mut gates = [Gate::new(false), Gate::new(true)];
+    let trigger = Mutex::new(None);
+    let audio = Mutex::new(vec![]);
+    let route = || crate::route_mic_frame(&trigger, &audio, &[600; 1600], 16000);
+
+    assert!(begin_manual().is_none());
+    *trigger.lock().unwrap() = Some(crate::TriggerSource::Manual);
+    let rx = install(false);
+    assert!(route());
+    assert_eq!(audio.lock().unwrap().len(), 1600);
+    rx.recv().unwrap().process(&mut gates);
+    assert!(gates[0].level() > 0.0);
+    assert!(gates[0].samples.is_empty());
+    end_manual();
+    *trigger.lock().unwrap() = None;
+    assert!(matches!(rx.recv().unwrap(), Frame::Boundary));
+
+    assert!(!route());
+    rx.recv().unwrap().process(&mut gates);
+    assert!(gates[0].active);
+    let canceled = begin_manual().unwrap();
+    rx.recv().unwrap().process(&mut gates);
+    assert!(gates[0].samples.is_empty());
+    drop(canceled);
+    end_manual();
+    assert!(matches!(rx.recv().unwrap(), Frame::Boundary));
+    assert!(rx.try_recv().is_err());
+
+    let old = begin_manual().unwrap();
+    MIC.lock().unwrap().input = None;
+    let rx = install(false);
+    submit(&[500; 320], 16000);
+    assert!(matches!(rx.recv().unwrap(), Frame::Meter(_)));
+    end_manual();
+    assert!(matches!(rx.recv().unwrap(), Frame::Boundary));
+    finish(old);
+    assert!(rx.try_recv().is_err());
+
+    for save in [false, true] {
+        let rx = install(save);
+        let ticket = begin_manual().unwrap();
+        end_manual();
+        finish(ticket);
+        assert!(matches!(rx.recv().unwrap(), Frame::Boundary));
+        assert!(matches!(rx.recv().unwrap(), Frame::Boundary));
+        let Frame::Dictation(event) = rx.recv().unwrap() else {
+            panic!("missing dictation")
+        };
+        assert_eq!(event["recordingId"], "r");
+        assert_eq!(event["text"], "raw");
+        assert_eq!(
+            STANDARD
+                .decode(event["pcm"].as_str().unwrap())
+                .unwrap()
+                .len(),
+            if save { 3200 } else { 0 }
+        );
+    }
+    MIC.lock().unwrap().input = None;
 }
