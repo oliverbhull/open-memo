@@ -40,6 +40,7 @@ const errorHandler = (_event: Electron.IpcRendererEvent, error: MemoSttError) =>
 // the ipcRenderer without exposing the entire object
 const electronAPI = {
   capture: {
+    setPreviewVisible: visible => ipcRenderer.invoke('capture:preview-visible', visible),
     live: () => ipcRenderer.invoke('capture:live'),
     onLive: callback => {
       const handler = (_event: Electron.IpcRendererEvent, entries: CaptureEntry[]) => callback(entries);

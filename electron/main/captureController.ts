@@ -1,4 +1,4 @@
-import { setCaptureNotch, updateCaptureNotch, updateLiveFeed } from './services/CaptureNotch';
+import { isCaptureFeedVisible, setCaptureNotch, updateCaptureNotch, updateLiveFeed } from './services/CaptureNotch';
 import { captureForegroundApplicationContext } from './services/BrowserContextService';
 import { dialog, ipcMain, type BrowserWindow } from 'electron';
 import type { MemoSttService } from './services/MemoSttService';
@@ -7,6 +7,12 @@ import { CaptureService } from './services/CaptureService';
 import { setCaptureTray } from './services/TrayService';
 
 export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder: () => MemoSttService | null) {
+  let previewWindow: BrowserWindow | null = null;
+  function previewVisible() {
+    return isCaptureFeedVisible() || (previewWindow && previewWindow === getWindow() &&
+      !previewWindow.isDestroyed() && previewWindow.isVisible() && !previewWindow.isMinimized());
+  }
+
   function recorder() {
     const current = getRecorder();
     if (!current) throw new Error('Complete dictation setup before enabling Capture.');
@@ -21,7 +27,7 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
           return;
         }
         if (event.type === 'preview') {
-          pending = pending.then(() => { if (!signal.aborted) receive(event); });
+          pending = pending.then(() => { if (!signal.aborted && previewVisible()) receive(event); });
           return;
         }
         if (event.type !== 'utterance') return receive(event);
@@ -88,6 +94,9 @@ export function setupCapture(getWindow: () => BrowserWindow | null, getRecorder:
       return action(...args);
     });
   }
+  handle('preview-visible', visible => {
+    previewWindow = visible === true ? getWindow() : null;
+  });
   handle('live', () => service.live());
   handle('status', () => service.status());
   handle('configure', configure);

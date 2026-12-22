@@ -7,6 +7,9 @@ import path from 'node:path';
 let notch: BrowserWindow | undefined;
 
 let refreshFeed: ReturnType<typeof attachCaptureFeed> | undefined;
+export function isCaptureFeedVisible() {
+  return refreshFeed?.isVisible() ?? false;
+}
 export function updateLiveFeed(entries: import('../../shared/capture').CaptureEntry[]) {
   refreshFeed?.(entries);
 }

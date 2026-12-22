@@ -99,31 +99,47 @@ window.addEventListener('DOMContentLoaded', () => {
     group.appendChild(bar);
     return bar;
   });
+  const lastHeights = [];
   function draw() {
     const h = window.innerHeight;
     bars.forEach((bar, i) => {
-      const height = 3 + motion.displayed[i + 2] * (Math.min(26, h - 2) - 3);
+      const raw = 3 + motion.displayed[i + 2] * (Math.min(24, h - 2) - 3);
+      const height = Math.round(raw * 2) / 2;
+      if (lastHeights[i] === height) return;
+      lastHeights[i] = height;
       bar.setAttribute('height', height);
       bar.setAttribute('y', (h - height) / 2);
     });
   }
   function resize() {
+    lastHeights.length = 0;
     document.querySelector('path').setAttribute('d', contour(window.innerWidth, window.innerHeight));
     draw();
   }
   window.addEventListener('resize', resize);
   resize();
 
-  let animating = false;
-  function frame() {
-    motion.advance(performance.now() / 1000, reduced.matches);
+  // The recorder supplies 25 samples/s. Avoid repainting at ProMotion's
+  // refresh rate and stop all frame work when the meter settles.
+  let scheduled = false;
+  let lastDraw = -Infinity;
+  function frame(now) {
+    if (now - lastDraw < 38) {
+      requestAnimationFrame(frame);
+      return;
+    }
+    lastDraw = now;
+    motion.advance(now / 1000, reduced.matches);
     draw();
-    animating = motion.level > 0 || motion.displayed.some(Boolean);
-    if (animating) requestAnimationFrame(frame);
+    scheduled = motion.level > 0 || motion.displayed.some(Boolean);
+    if (scheduled) setTimeout(() => requestAnimationFrame(frame), 30);
   }
   const normalized = value => Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
   ipcRenderer.on('capture:levels', (_, mic, system) => {
     motion.accept(Math.max(normalized(mic), normalized(system)), performance.now() / 1000);
-    if (!animating && motion.level) frame();
+    if (!scheduled && motion.level) {
+      scheduled = true;
+      requestAnimationFrame(frame);
+    }
   });
 });

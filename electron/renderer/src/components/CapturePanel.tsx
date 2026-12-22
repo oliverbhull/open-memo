@@ -89,6 +89,18 @@ const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 function CaptureHistory({ status }: { status: CaptureStatus }) {
   const [query, setQuery] = useState('');
   const [entries, setEntries] = useState<CaptureEntry[]>([]);
+  const searching = !!query;
+  useEffect(() => {
+    const report = () => {
+      void window.electronAPI.capture.setPreviewVisible(!searching && !document.hidden).catch(() => {});
+    };
+    report();
+    document.addEventListener('visibilitychange', report);
+    return () => {
+      document.removeEventListener('visibilitychange', report);
+      void window.electronAPI.capture.setPreviewVisible(false).catch(() => {});
+    };
+  }, [searching]);
   const [previews, setPreviews] = useState<CaptureEntry[]>([]);
   useEffect(() => {
     const api = window.electronAPI.capture;

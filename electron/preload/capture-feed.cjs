@@ -88,19 +88,41 @@ window.addEventListener('DOMContentLoaded', () => {
     ipc.send('feed:interacting', pointer || scrolling);
     if (pending && following()) refresh();
   }
-  function render(batch, append, hasMore) {
-    if (!append) {
+  // Finalized captures are immutable. Only a new query changes their markup.
+  // Remove obsolete IDs before walking the ordered list, so a deletion or
+  // insertion doesn't move every subsequent node (or its text selection).
+  function render(batch, append, hasMore, next) {
+    if (next !== query) {
+      query = next;
       rows.replaceChildren();
       entries = [];
+    }
+    if (append) {
+      const seen = new Set(entries.map(e => e.id));
+      for (const entry of batch) {
+        if (seen.has(entry.id)) continue;
+        seen.add(entry.id);
+        entries.push(entry);
+        rows.append(entryView(entry, query));
+      }
+    } else {
+      const incoming = new Map(batch.map(entry => [entry.id, entry]));
+      const retained = new Map();
+      for (const node of Array.from(rows.children)) {
+        const id = Number(node.dataset.id);
+        if (incoming.has(id)) retained.set(id, node);
+        else node.remove();
+      }
+      let cursor = rows.firstElementChild;
+      for (const entry of incoming.values()) {
+        const node = retained.get(entry.id) ?? entryView(entry, query);
+        if (node !== cursor) rows.insertBefore(node, cursor);
+        cursor = node.nextElementSibling;
+      }
+      entries = Array.from(incoming.values());
       scroll.scrollTop = 0;
       latest.hidden = true;
       pending = false;
-    }
-    const seen = new Set(entries.map(e => e.id));
-    for (const e of batch) {
-      if (seen.has(e.id)) continue;
-      entries.push(e);
-      rows.append(entryView(e, query));
     }
     older.hidden = !hasMore;
     showLive();
@@ -110,7 +132,7 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   async function refresh(append = false, force = false) {
-    if (!visible || (append && (loading || older.hidden))) return;
+    if (!visible || (append && (loading || older.hidden || query !== search.value.trim()))) return;
     const version = ++generation;
     loading = true;
     const next = search.value.trim();
@@ -125,8 +147,7 @@ window.addEventListener('DOMContentLoaded', () => {
         latest.hidden = false;
         return;
       }
-      query = next;
-      render(batch, append, batch.length === 100);
+      render(batch, append, batch.length === 100, next);
     } catch {
       if (version === generation) {
         find('#error').hidden = false;

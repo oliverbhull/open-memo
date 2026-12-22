@@ -104,10 +104,11 @@ export function attachCaptureFeed(notch: BrowserWindow, search: Search) {
   void panel.loadFile(path.join(root, 'electron/renderer/capture-feed.html')).then(() => {
     ready = true;
   }).catch(() => { if (!panel.isDestroyed()) panel.destroy(); });
-  return (entries?: CaptureEntry[]) => {
+  function refresh(entries?: CaptureEntry[]) {
     if (entries) live = entries;
     if (!visible || contents.isDestroyed()) return;
     if (entries) contents.send('feed:live', entries);
     else contents.send('feed:changed');
-  };
+  }
+  return Object.assign(refresh, { isVisible: () => visible && !panel.isDestroyed() });
 }
