@@ -403,3 +403,44 @@ test('the recorder emits and retains WAV only for Save dictation audio', async (
   await service.processLine(`FINAL: ${JSON.stringify({ rawTranscript: 'bye', processedText: 'Bye', wasProcessedByLLM: false })}`);
   assert.equal(delivered[1].audioCapture, undefined);
 });
+
+test('local dictation converts spoken numbers and preserves raw history and submit commands', async t => {
+  const { app } = await harness(t);
+  const numberSettings = { ...settings, vocabWords: ['Studio Eleven', 'Twenty One Pilots'] };
+  for (const [spoken, expected] of [
+    ['Eleven.', '11.'],
+    ['We need eleven radios.', 'We need 11 radios.'],
+    ['One hundred and eleven.', '111.'],
+    ['Two thousand and twenty-one.', '2021.'],
+    ['Eleven point zero five.', '11.05.'],
+    ['Negative eleven.', '-11.'],
+    ['We already have 11.', 'We already have 11.'],
+    ['Eleven Madison Park.', 'Eleven Madison Park.'],
+    ['One of these days.', 'One of these days.'],
+    ['No one called.', 'No one called.'],
+    ['Studio Eleven and Twenty One Pilots.', 'Studio Eleven and Twenty One Pilots.'],
+    ['One two three.', 'One two three.'],
+    ['Eleven thirty.', 'Eleven thirty.'],
+    ['Meet at eleven p.m.', 'Meet at eleven p.m.'],
+  ]) {
+    const result = await app.formatRecordedDictation({ rawTranscript: spoken, processedText: spoken },
+      numberSettings, undefined, undefined, async input => input);
+    assert.equal(result.textToPaste, expected);
+    assert.equal(result.asSpoken, spoken);
+  }
+  const result = await app.formatRecordedDictation({ rawTranscript: 'eleven enter' },
+    numberSettings, undefined, undefined, async input => input);
+  assert.equal(result.textToPaste, '11');
+  assert.equal(result.pressEnter, true);
+});
+
+test('accepted cleanup output passes through the same number formatter', async t => {
+  const h = await harness(t);
+  await h.enable();
+  h.setResponse((_request, response) => reply(response, 'We need eleven radios.'));
+  const result = await h.format('we need eleven radios');
+  assert.equal(result.provenance.status, 'accepted');
+  assert.equal(result.textToPaste, 'We need 11 radios.');
+  assert.equal(result.asSpoken, 'we need eleven radios');
+  assert.deepEqual(h.localInputs, []);
+});
