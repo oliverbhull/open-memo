@@ -101,3 +101,8 @@ test('reply snapshot reaches history context only when the delivery thread match
   });
   assert.equal(pasteIntoFocusedTarget(false, { ...snapshot, windowTitle: 'Other thread' }).appContext.emailReply, undefined);
 });
+
+test('macOS waits only for auto-submit and checks the frontmost process before Return', () => {
+  const { FOCUSED_PASTE_SCRIPT: script } = load(() => {});
+  assert.match(script, /keystroke "v" using command down\s+if shouldSubmit then\s+--[^\n]+\s+delay 0\.35\s+set currentProcess to first application process whose frontmost is true\s+if unix id of currentProcess is pastePID then key code 36/);
+});
