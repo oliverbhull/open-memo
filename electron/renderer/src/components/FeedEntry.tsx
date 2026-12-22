@@ -24,13 +24,15 @@ export interface FeedEntryData {
 
 interface FeedEntryProps {
   entry: FeedEntryData;
+  subtitle?: string;
+  children?: React.ReactNode;
   onCopy?: (text: string) => void;
   isExpanded?: boolean;
   onExpandToggle?: () => void;
 }
 
 export const FeedEntry = React.memo(forwardRef<HTMLDivElement, FeedEntryProps>(
-  ({ entry, onCopy, isExpanded: controlledIsExpanded, onExpandToggle }, ref) => {
+  ({ entry, subtitle, children, onCopy, isExpanded: controlledIsExpanded, onExpandToggle }, ref) => {
     const { primaryText: primary } = useTheme();
     const [internalIsExpanded, setInternalIsExpanded] = useState(false);
     const expandContentRef = useRef<HTMLDivElement>(null);
@@ -71,7 +73,7 @@ export const FeedEntry = React.memo(forwardRef<HTMLDivElement, FeedEntryProps>(
           expandContentRef.current.style.maxHeight = '0px';
         }
       }
-    }, [isExpanded]);
+    }, [isExpanded, entry.text]);
 
     const handleClick = (e: React.MouseEvent) => {
       if (isProcessing) {
@@ -139,7 +141,7 @@ export const FeedEntry = React.memo(forwardRef<HTMLDivElement, FeedEntryProps>(
     const headerContent = (
       <div className="textContainer">
         {sourceIcon}
-        <div className="titleText">{subtitleText}</div>
+        <div className="titleText">{subtitle ?? subtitleText}</div>
         <div className="timestamp" style={{ color: primary }}>
           {formatTimestamp(entryTimestamp)}
         </div>
@@ -207,6 +209,7 @@ export const FeedEntry = React.memo(forwardRef<HTMLDivElement, FeedEntryProps>(
                 </div>
               </div>
             </div>
+            {children}
           </>
         ) : (
           <>
@@ -229,6 +232,8 @@ export const FeedEntry = React.memo(forwardRef<HTMLDivElement, FeedEntryProps>(
   }
 ), (prevProps, nextProps) => {
   return (
+    prevProps.subtitle === nextProps.subtitle &&
+    prevProps.children === nextProps.children &&
     prevProps.entry.id === nextProps.entry.id &&
     prevProps.entry.text === nextProps.entry.text &&
     prevProps.entry.timestamp === nextProps.entry.timestamp &&

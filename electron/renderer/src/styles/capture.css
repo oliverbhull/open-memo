@@ -24,10 +24,7 @@
   font-size: 13px;
 }
 .capture-history, .capture-controls { overflow-wrap: anywhere; }
-.capture-history h3 { color: var(--settings-muted); font-size: 12px; font-weight: 500; margin: 8px 0 12px; }
-.capture-history .settings-tile__top span { flex: 1; }
-.capture-history article p { user-select: text; white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
-.capture-history audio { width: 100%; height: 34px; }
-#settings-panel-capture [role='alert'] { color: #ffab65; font-size: 13px; line-height: 1.5; }
-.capture-history .capture-live { opacity: .7; overflow-anchor: none; }
-.capture-history .capture-live p { user-select: none; }
+.capture-history input { margin: 20px 20px 0; }
+.capture-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 10px; }
+.capture-actions audio { flex: 1; min-width: 0; height: 34px; }
+.capture-history [role='alert'], .capture-controls [role='alert'] { color: #ffab65; font-size: 13px; line-height: 1.5; }

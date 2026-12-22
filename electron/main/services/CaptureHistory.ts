@@ -4,7 +4,8 @@ import type { CaptureEntry, CaptureSettings } from '../../shared/capture';
 // Apply only to Capture. Fn dictation must remain verbatim.
 export function ignoreCapture(text: string): boolean {
   const words = text.trim().replace(/[\p{P}\s]+/gu, ' ').trim();
-  return !words || /^(?:yeah )*yeah$/i.test(words);
+  return !words || /^(?:thank you|you know|yeah ha ha)$/i.test(words) ||
+    words.split(' ').every(word => /^(?:yeah|ok(?:ay)?|um+|hm+|mm+)$/i.test(word));
 }
 
 const defaults: CaptureSettings = {
@@ -76,7 +77,7 @@ export class CaptureHistory {
       SELECT e.*, a.id IS NOT NULL AS hasAudio FROM entries e LEFT JOIN audio a ON a.id=e.id
       WHERE (? OR NOT capture_hidden(e.text)) AND (?='' OR instr(lower(e.text || char(10) || e.app || char(10) || e.title),lower(?))>0)
       ORDER BY e.startedAt DESC, e.id DESC LIMIT 100 OFFSET ?
-    `).all(Number(query.trim().toLowerCase() === 'yeah'), query.trim(), query.trim(), offset);
+    `).all(Number(!!query.trim() && ignoreCapture(query)), query.trim(), query.trim(), offset);
     return rows.map(row => ({ ...row, hasAudio: !!row.hasAudio }) as CaptureEntry);
   }
 

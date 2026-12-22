@@ -202,8 +202,8 @@ URL locally and applies your profile signature on your computer.
 
 ### Background Capture on Mac
 
-Select **Capture** in the sidebar to search local history or turn on background
-transcription. Capture starts off. When enabled, it resumes each time Memo
+Turn on **Capture** in **General**. Open **Capture** in the sidebar to follow the live feed.
+Press ⌘F to search, or expand an entry to play saved audio or delete it. Capture starts off. When enabled, it resumes each time Memo
 opens. Get consent from everyone involved before recording. A waveform appears at the
 notch while active. Hover over the notch to read the newest captures, scroll for older entries, or drag the bottom edge to resize. Click the feed and press ⌘F to search. Turn Capture off from the menu bar without opening Memo.
 
@@ -221,8 +221,8 @@ System audio continues recording during dictation.
 For background speech, the feed and Capture tab show provisional text. The shared
 offline recognizer decodes the growing clip after about a second and updates
 it roughly every 1.25 seconds. Fn has priority, so previews can pause during
-dictation. Only finalized clips enter history. Standalone “Yeah” responses
-are ignored. Search for `yeah` to review or delete older filtered clips.
+dictation. Only finalized clips enter history. Capture skips standalone fillers and acknowledgments such as “Yeah hm”, “Okay”
+and “Thank you”. Search for the phrase to review or delete older filtered clips.
 
 Capture stores transcripts, timestamps, source, active app and available window
 title in `capture/history.sqlite` under Memo’s local user data directory.

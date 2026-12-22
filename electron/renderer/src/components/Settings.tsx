@@ -1,5 +1,5 @@
 import { ToggleTile } from './ToggleTile';
-import { CapturePanel, useCaptureStatus } from './CapturePanel';
+import { CaptureControls, CapturePanel, useCaptureStatus } from './CapturePanel';
 import React, { useState, useEffect, useRef } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { hexToHsl, accentColorAtHue, normalizeAccentColor, ACCENT_HUE_GRADIENT } from '../utils/colorUtils';
@@ -590,10 +590,9 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
             {sidebarFooter && <div className="settings-sidebar-footer">{sidebarFooter}</div>}
           </aside>
           <main className="settings-content" data-section={activeSection} ref={contentRef}>
-            {activeSection !== 'home' && <header className={`settings-page-heading${activeSection === 'snippets' ? ' settings-page-heading--snippets' : ''}`}>
+            {activeSection !== 'home' && activeSection !== 'capture' && <header className={`settings-page-heading${activeSection === 'snippets' ? ' settings-page-heading--snippets' : ''}`}>
               <h1>{SETTINGS_SECTIONS.find(section => section.id === activeSection)?.label}</h1>
               <p className="settings-help">{activeSection === 'activity' ? 'Your dictation usage and transcription exports.'
-                : activeSection === 'capture' ? 'Transcribe speech in the background on this Mac. Dictation works independently.'
                 : activeSection === 'general' ? 'Shortcuts, recording, and how Memo runs on your computer.'
                 : activeSection === 'snippets' ? 'Replace a spoken phrase with your saved text.'
                 : 'The words Memo recognizes, how text is cleaned up, and when it is sent.'}</p>
@@ -603,8 +602,8 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
             <section id="settings-panel-home" className="settings-panel settings-panel--home" aria-label="Home" hidden={activeSection !== 'home'}>
               {children}
             </section>
-            {window.electronAPI.platform === 'darwin' && <section id="settings-panel-capture" className="settings-panel settings-stack" aria-label="Capture" hidden={activeSection !== 'capture'}>
-              {activeSection === 'capture' && <CapturePanel {...capture} />}
+            {window.electronAPI.platform === 'darwin' && <section id="settings-panel-capture" className="settings-panel settings-panel--home" aria-label="Capture" hidden={activeSection !== 'capture'}>
+              {activeSection === 'capture' && <CapturePanel status={capture.status} />}
             </section>}
             <section id="settings-panel-activity" className="settings-panel" aria-label="Activity" hidden={activeSection !== 'activity'}>
               <section className="settings-activity-panel" aria-label="Dictation activity">
@@ -716,6 +715,7 @@ export const Settings: React.FC<SettingsProps> = ({ children, sidebarFooter }) =
                   onChange={async enabled => { setSaveAudio(enabled); await window.electronAPI.interface.setSaveAudio(enabled); }} />
                 {dictationSettingError && <p role="alert" className="settings-error">{dictationSettingError}</p>}
               </SettingsGroup>
+              {window.electronAPI.platform === 'darwin' && <CaptureControls {...capture} />}
               <SettingsGroup title="App & appearance">
                 <ToggleTile title="Start at login" checked={startAtLogin} description="Have Memo ready when you sign in to your computer."
                   onChange={async enabled => { setStartAtLogin(enabled); await window.electronAPI.interface.setStartAtLogin(enabled); }} />

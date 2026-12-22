@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { CaptureEntry, CaptureSettings, CaptureStatus } from '../../../shared/capture';
+import { FeedEntry } from './FeedEntry';
 import { ToggleTile } from './ToggleTile';
 import '../styles/capture.css';
 
@@ -36,7 +37,7 @@ export function useCaptureStatus() {
   return { status, error, busy, configure };
 }
 
-export function CapturePanel({ status, error, busy, configure }: ReturnType<typeof useCaptureStatus>) {
+export function CaptureControls({ status, error, busy, configure }: ReturnType<typeof useCaptureStatus>) {
   if (!status) return <p className="settings-help" role="status">{error || 'Loading Capture…'}</p>;
   const { settings, state } = status;
   const disabled = busy || state === 'starting' || state === 'stopping';
@@ -53,9 +54,9 @@ export function CapturePanel({ status, error, busy, configure }: ReturnType<type
       </select>
     </label>;
   }
-  return <>
+  return (
     <div className="settings-group capture-controls">
-      <ToggleTile title="Background capture" description="Save transcripts, app names and window titles locally. Get permission from everyone before recording. Capture resumes when Memo opens."
+      <ToggleTile title="Capture" description="Save transcripts, app names and window titles locally. Get permission from everyone before recording. Capture resumes when Memo opens."
         checked={settings.enabled} disabled={disabled} onChange={enabled => configure({ enabled })} />
       <div className="settings-tile__top settings-help">
         <span role="status" data-capture={state}>{states[state]}</span>
@@ -79,15 +80,24 @@ export function CapturePanel({ status, error, busy, configure }: ReturnType<type
         </div>
       </details>
     </div>
-    <CaptureHistory status={status} />
-  </>;
+  );
 }
 
-const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
 const sourceNames = { mic: 'Microphone', system: 'System audio', dictation: 'Dictation' };
-const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
-
-function CaptureHistory({ status }: { status: CaptureStatus }) {
+export function CapturePanel({ status }: { status?: CaptureStatus }) {
+  const search = useRef<HTMLInputElement>(null);
+  const [showSearch, setShowSearch] = useState(false);
+  useEffect(() => {
+    function find(event: KeyboardEvent) {
+      if (event.metaKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        setShowSearch(true);
+        search.current?.select();
+      }
+    }
+    window.addEventListener('keydown', find);
+    return () => window.removeEventListener('keydown', find);
+  }, []);
   const [query, setQuery] = useState('');
   const [entries, setEntries] = useState<CaptureEntry[]>([]);
   const searching = !!query;
@@ -121,7 +131,6 @@ function CaptureHistory({ status }: { status: CaptureStatus }) {
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [playing, setPlaying] = useState<number>();
   useEffect(() => {
     let cancelled = false;
     async function refresh() {
@@ -143,7 +152,7 @@ function CaptureHistory({ status }: { status: CaptureStatus }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [query, pages, status]);
 
-  async function remove(id: number) {
+  const remove = useCallback(async (id: number) => {
     if (!window.confirm('Permanently delete this transcript and any saved audio?')) return;
     try {
       await window.electronAPI.capture.delete(id);
@@ -151,47 +160,64 @@ function CaptureHistory({ status }: { status: CaptureStatus }) {
     } catch {
       setError('Could not delete this entry.');
     }
+  }, []);
+
+  function updateQuery(value: string) {
+    if (value === query) return;
+    setQuery(value);
+    setPages(1);
+    setLoading(true);
+    setEntries([]);
   }
 
-  return <section className="settings-group capture-history">
-    <h2>History</h2>
-    <input type="search" placeholder="Search captures" aria-label="Search captures" value={query} onChange={event => {
-      setQuery(event.target.value);
-      setPages(1);
-      setLoading(true);
-      setPlaying(undefined);
-      setEntries([]);
-    }} />
-    {error && <p role="alert">{error}</p>}
-    {live.map(entry => <article className="settings-tile capture-live" key={entry.id}>
-      <span className="settings-help">Live · {sourceNames[entry.source]} · {time.format(entry.startedAt)}</span>
-      <p>{entry.text}</p>
-    </article>)}
-    {!entries.length && !live.length && !error && <p role="status" className="settings-help">
-      {loading ? 'Loading…' : query.trim() ? 'No matching captures.' : 'Your captured speech will appear here.'}
-    </p>}
-    {entries.map((entry, index) => {
-      const previous = entries[index - 1];
-      const date = day.format(entry.startedAt);
-      return <div key={entry.id}>
-        {(!previous || date !== day.format(previous.startedAt)) && <h3>{date}</h3>}
-        <article className="settings-tile">
-          <div className="settings-tile__top settings-help">
-            <span>{time.format(entry.startedAt)} · {sourceNames[entry.source]}
-              {entry.app && ' · ' + entry.app}{entry.title && ' · ' + entry.title}</span>
-            {entry.hasAudio && <button className="settings-button" onClick={() => setPlaying(playing === entry.id ? undefined : entry.id)}>
-              {playing === entry.id ? 'Close' : 'Play'}
-            </button>}
-            <button className="settings-button" onClick={() => remove(entry.id)}>Delete</button>
-          </div>
-          <p>{entry.text}</p>
-          {playing === entry.id && entry.hasAudio && <Clip id={entry.id} />}
-        </article>
-      </div>;
-    })}
-    {more && <button className="settings-button" disabled={loading} onClick={() => { setLoading(true); setPages(n => n + 1); }}>Load older captures</button>}
-  </section>;
+  return <div className="app-feed-view capture-history">
+    {showSearch && <input ref={search} autoFocus type="search" placeholder="Search captures" aria-label="Search captures"
+      value={query} onChange={event => updateQuery(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          updateQuery('');
+          setShowSearch(false);
+        }
+      }} />}
+    <div className="feed-container" onScroll={({ currentTarget: el }) => {
+      if (more && !loading && el.scrollHeight - el.scrollTop - el.clientHeight < 100) {
+        setLoading(true);
+        setPages(n => n + 1);
+      }
+    }}>
+      {error && <p role="alert">{error}</p>}
+      {!entries.length && !live.length && !error && <div className="empty-state">
+        <div role="status" className="empty-state-text">
+          {loading ? 'Loading…' : query.trim() ? 'No matching captures.' : status?.settings.enabled
+            ? 'Your captured speech will appear here.' : 'Turn on Capture in General to start recording.'}
+        </div>
+      </div>}
+      {[...live, ...entries].map(entry => <CaptureRow key={entry.id} entry={entry} remove={remove} />)}
+    </div>
+  </div>;
 }
+
+const CaptureRow = memo(function CaptureRow({ entry, remove }: { entry: CaptureEntry; remove: (id: number) => void }) {
+  const live = entry.id < 0;
+  const [expanded, setExpanded] = useState(false);
+  return <FeedEntry
+    entry={{
+      id: String(entry.id), text: entry.text, timestamp: entry.startedAt,
+      appContext: entry.app ? { appName: entry.app, windowTitle: entry.title } : undefined,
+    }}
+    subtitle={[live && 'Live', sourceNames[entry.source], entry.app, entry.title].filter(Boolean).join(' · ')}
+    isExpanded={live || expanded}
+    onExpandToggle={() => setExpanded(value => !value)}
+  >
+    {!live && <div className="capture-actions" onClick={event => event.stopPropagation()}>
+      {entry.hasAudio && <Clip id={entry.id} />}
+      <button className="settings-text-button" onClick={() => remove(entry.id)}>Delete</button>
+    </div>}
+  </FeedEntry>;
+}, (a, b) => a.entry.id === b.entry.id && a.entry.text === b.entry.text &&
+  a.entry.hasAudio === b.entry.hasAudio && a.entry.startedAt === b.entry.startedAt &&
+  a.entry.app === b.entry.app && a.entry.title === b.entry.title && a.entry.source === b.entry.source);
 
 function Clip({ id }: { id: number }) {
   const [url, setUrl] = useState<string | null>();
@@ -208,5 +234,5 @@ function Clip({ id }: { id: number }) {
     return () => { cancelled = true; if (src) URL.revokeObjectURL(src); };
   }, [id]);
   if (!url) return <span className="settings-help">{url === null ? 'Audio unavailable.' : 'Loading audio…'}</span>;
-  return <audio controls autoPlay src={url} onError={() => setUrl(null)} />;
+  return <audio controls src={url} onError={() => setUrl(null)} />;
 }

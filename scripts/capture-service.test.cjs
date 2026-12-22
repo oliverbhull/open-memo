@@ -185,6 +185,17 @@ test('live previews coalesce behind Fn, never persist and cannot replace the fin
   assert.equal(service.search('').length, 1);
 });
 
+test('Capture ignores standalone fillers and preserves meaningful speech', () => {
+  const { ignoreCapture } = load('CaptureHistory');
+  for (const text of ['Yeah hm', 'Mm mm.', 'THANK YOU!', 'Okay', 'Okay, hm.', 'Um…',
+    'Mm-hmm', 'Mm', 'you know', 'Yeah ha ha', 'Yeah… yeah!', 'Okay. Yeah hm.']) {
+    assert.equal(ignoreCapture(text), true, text);
+  }
+  for (const text of ['Thank you for checking.', 'Okay, go ahead.', 'Yeah, I agree.', 'What?', 'Right.', 'Hell yeah', 'You know why']) {
+    assert.equal(ignoreCapture(text), false, text);
+  }
+});
+
 test('standalone Yeah is hidden before paging without removing existing records', () => {
   const { CaptureHistory } = load('CaptureHistory');
   const db = new DatabaseSync(':memory:');
@@ -194,7 +205,10 @@ test('standalone Yeah is hidden before paging without removing existing records'
   for (let i = 0; i < 110; i++) history.insert(clip, i % 2 ? 'YEAH!' : '“yeah… yeah.”', false);
   assert.deepEqual(history.search('').map(row => row.text), ['Yeah, proceed.']);
   assert.equal(history.search('yeah').length, 100);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM entries').get().n, 111);
+  history.insert(clip, 'Okay!', false);
+  assert.deepEqual(history.search('').map(row => row.text), ['Yeah, proceed.']);
+  assert.equal(history.search('okay').length, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM entries').get().n, 112);
   history.close();
 });
 
