@@ -28,7 +28,7 @@ concurrency:
 jobs:
   release:
     name: Build signed macOS release
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
